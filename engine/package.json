@@ -6,6 +6,7 @@
     "dev": "astro dev",
     "build": "node scripts/icons.mjs && node scripts/og-images.mjs && astro build",
     "deploy": "node scripts/check-acceptance.mjs --published && npm run build && bash scripts/deploy.sh",
+    "llm-visits": "node scripts/llm-visits.mjs",
     "test": "node --test scripts/test-*.mjs"
   },
   "dependencies": {

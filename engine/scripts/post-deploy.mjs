@@ -13,6 +13,7 @@ import { client as wmClient, stats as wmStats } from './webmaster.mjs';
 import { WmError } from './lib/webmaster.mjs';
 import { stats as gscStats, GscError } from './gsc.mjs';
 import { stats as bingStats, BingError } from './bing.mjs';
+import { charsetWarning, sitemapWarning } from './lib/live-checks.mjs';
 
 import { loadSite, readEnv, ws, ENGINE } from '../src/lib/workspace.mjs';
 
@@ -50,6 +51,11 @@ const walk = (dir) => {
   }
 };
 walk(DIST);
+// llms.txt — не страница, но его правка тоже изменение выпуска (раньше при правке только llms.txt писалось «изменённых 0»);
+// в очереди поисковиков и архива он не нужен: в манифесте хранится только его отпечаток
+const LLMS = `${SITE}/llms.txt`;
+const llmsFile = path.join(DIST, 'llms.txt');
+const llmsHash = fs.existsSync(llmsFile) ? crypto.createHash('sha1').update(fs.readFileSync(llmsFile)).digest('hex') : null;
 fs.mkdirSync(STATE, { recursive: true });
 const prev = fs.existsSync(MANIFEST) ? JSON.parse(fs.readFileSync(MANIFEST, 'utf8')) : {};
 // очередь по сервисам: страница ждёт только у того сервиса, который её ещё не принял
@@ -68,8 +74,29 @@ const arQ = new Set([...newPages, ...changed, ...(q.archive || [])]);
 const wmQ = new Set([...changed.filter((u) => u === `${SITE}/`), ...newPages, ...changed, ...q.webmaster]);
 // сначала очередь, потом манифест: если процесс прервут, изменённые страницы останутся в очереди
 fs.writeFileSync(QUEUE, JSON.stringify({ indexnow: [...inQ], archive: [...arQ], webmaster: [...wmQ] }));
-fs.writeFileSync(MANIFEST, JSON.stringify(pages, null, 1));
-console.log(`изменённых страниц: ${changed.length}; в очереди IndexNow: ${inQ.size}, Вебмастер: ${wmQ.size}, archive.org: ${arQ.size}`);
+const llmsChanged = process.env.ALL === '1' ? !!llmsHash : (prev[LLMS] ?? null) !== llmsHash;
+fs.writeFileSync(MANIFEST, JSON.stringify(llmsHash ? { ...pages, [LLMS]: llmsHash } : pages, null, 1));
+console.log(`изменённых страниц: ${changed.length}${llmsChanged ? ' (и llms.txt)' : ''}; в очереди IndexNow: ${inQ.size}, Вебмастер: ${wmQ.size}, archive.org: ${arQ.size}`);
+
+// Проверки живого хоста: кодировка текстовых файлов и адрес карты сайта. Сбой сети — замечание, а не ошибка заливки.
+// Только предупреждения: выкладку они не останавливают.
+async function liveChecks() {
+  if (process.env.MARK_ONLY || process.env.SKIP_LIVE_CHECKS) return;
+  const get = async (p) => {
+    try { return await fetch(`${SITE}${p}`, { redirect: 'manual', signal: AbortSignal.timeout(15000) }); } catch (e) { console.log(`проверка ${p}: нет ответа (${e.message})`); return null; }
+  };
+  const files = ['/robots.txt', ...(site.indexing ? ['/llms.txt'] : [])];
+  for (const p of files) {
+    const r = await get(p);
+    if (!r) continue;
+    const msg = charsetWarning(p, r.status, r.headers.get('content-type'));
+    if (msg) console.log(msg);
+  }
+  const m = site.indexing ? await get('/sitemap.xml') : null;
+  if (m) { const msg = sitemapWarning(m.status); if (msg) console.log(msg); }
+}
+export { charsetWarning, sitemapWarning };
+await liveChecks();
 
 // снимок статистики Вебмастера — раз в день, при любой заливке, даже без изменённых страниц; сбой не мешает остальному
 let wmDown = false;   // API не ответил в этой заливке — второй раз не ждём таймаут

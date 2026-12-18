@@ -4,6 +4,9 @@
 //   node scripts/webmaster.mjs status — подтверждён ли сайт, sitemap, квота переобхода, страницы в поиске, проблемы.
 //   node scripts/webmaster.mjs stats  — снимок статистики и пар «запрос × страница» в workspace/данные/вебмастер/<дата>.json
 //                                       (раз в день; post-deploy зовёт сам).
+//   node scripts/webmaster.mjs recrawl <путь|адрес>…  — поставить страницы на переобход. Путь вида /about/ или полный адрес этого сайта;
+//                                       аргумент с пробелом (склеенная строка из нескольких путей) отвергается до отправки: иначе в Вебмастере
+//                                       появляется фиктивная страница. Пути — отдельными аргументами.
 // Переобход изменённых страниц после каждой заливки — в post-deploy.mjs (очередь webmaster в workspace/.deploy/queue.json).
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,6 +21,40 @@ const SITEMAP = `${SITE}/sitemap-index.xml`;
 
 export function client() {
   return webmaster({ token: readEnv().YANDEX_WEBMASTER_TOKEN, siteUrl: SITE, stateFile: ws('.deploy/webmaster.json') });
+}
+
+// аргументы recrawl → полные адреса сайта; любой аргумент с пробелом или чужого домена — ошибка до отправки
+export function recrawlUrls(args, siteUrl) {
+  const base = siteUrl.replace(/\/$/, '');
+  const urls = [], bad = [];
+  for (const a of args) {
+    let reason = '';
+    if (typeof a !== 'string' || !a) reason = 'пустой аргумент';
+    else if (/[\s\u0000-\u001f\u007f]/.test(a)) reason = 'пробел внутри — передавайте пути отдельными аргументами';
+    else if (a.startsWith('/') && !a.startsWith('//')) urls.push(base + a);
+    else {
+      try { const p = new URL(a); if (!/^https?:$/.test(p.protocol) || p.origin !== new URL(base).origin) reason = 'чужой адрес'; else urls.push(a); } catch { reason = 'не путь вида /about/ и не адрес сайта'; }
+    }
+    if (reason) bad.push(`«${a}» — ${reason}`);
+  }
+  return { urls: [...new Set(urls)], bad };
+}
+
+async function recrawl(wm, args) {
+  const { urls, bad } = recrawlUrls(args, SITE);
+  if (bad.length) { console.log(`Вебмастер: переобход отменён, ничего не отправлено. ${bad.join('; ')}`); process.exitCode = 1; return; }
+  if (!urls.length) { console.log('укажите пути: node scripts/webmaster.mjs recrawl /about/ /posts/x/'); process.exitCode = 1; return; }
+  let errors = 0;
+  for (const [i, u] of urls.entries()) {
+    if (i) await new Promise((r) => setTimeout(r, 1000));
+    try { await wm.recrawl(u); console.log(`на переобходе: ${u}`); } catch (e) {
+      if (!(e instanceof WmError)) throw e;
+      errors++; console.log(`ошибка: ${u} — ${e.message}`);
+      if ([401, 403, 429].includes(e.status)) { console.log('Вебмастер: нет доступа или лимит — остальные адреса не отправляются'); break; }
+    }
+  }
+  console.log(`ошибок ${errors}`);
+  if (errors) process.exitCode = 1;
 }
 
 // файл подтверждения — в workspace/public/, оттуда попадает в dist/ и на сервер (deploy.sh не удаляет yandex_*.html)
@@ -142,9 +179,9 @@ export async function stats(wm, { quiet = false } = {}) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const cmd = process.argv[2];
-  const run = { setup, status, stats }[cmd];
-  if (!run) { console.log('команды: setup | status | stats'); process.exit(1); }
+  const [cmd, ...args] = process.argv.slice(2);
+  const run = { setup, status, stats, recrawl: (wm) => recrawl(wm, args) }[cmd];
+  if (!run) { console.log('команды: setup | status | stats | recrawl <путь…>'); process.exit(1); }
   try { await run(client()); } catch (e) {
     if (!(e instanceof WmError)) throw e;
     console.log(`Вебмастер: ${e.message}`);

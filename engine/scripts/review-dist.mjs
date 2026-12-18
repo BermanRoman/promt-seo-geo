@@ -8,7 +8,8 @@
 // Плюс проверки текущей сборки: битые внутренние ссылки, OG-картинки, скрытые символы, вес страницы.
 import fs from 'node:fs';
 import path from 'node:path';
-import { ENGINE, ws } from '../src/lib/workspace.mjs';
+import { pathToFileURL } from 'node:url';
+import { loadSite, ENGINE, ws } from '../src/lib/workspace.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(`--${name}`); return i === -1 ? undefined : args[i + 1]; };
@@ -16,20 +17,22 @@ const NEW = path.resolve(opt('new') ?? path.join(ENGINE, 'dist'));
 const LIVE = ws('.deploy/dist-live');
 const OLD = path.resolve(opt('old') ?? LIVE);
 
-if (args.includes('--snapshot')) {
-  if (!fs.existsSync(path.join(NEW, 'index.html'))) { console.log(`нет ${NEW}/index.html — сначала npm run build`); process.exit(1); }
-  fs.rmSync(LIVE, { recursive: true, force: true });
-  fs.mkdirSync(path.dirname(LIVE), { recursive: true });
-  fs.cpSync(NEW, LIVE, { recursive: true });
-  console.log(`снимок залитой версии: ${LIVE}`);
-  process.exit(0);
+function main() {
+  if (args.includes('--snapshot')) {
+    if (!fs.existsSync(path.join(NEW, 'index.html'))) { console.log(`нет ${NEW}/index.html — сначала npm run build`); process.exitCode = 1; return; }
+    fs.rmSync(LIVE, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(LIVE), { recursive: true });
+    fs.cpSync(NEW, LIVE, { recursive: true });
+    console.log(`снимок залитой версии: ${LIVE}`);
+    return;
+  }
+  if (!fs.existsSync(path.join(NEW, 'index.html'))) { console.log(`нет ${NEW}/index.html — сначала npm run build`); process.exitCode = 1; return; }
+  report(fs.existsSync(OLD) ? OLD : null, NEW);
 }
-if (!fs.existsSync(path.join(NEW, 'index.html'))) { console.log(`нет ${NEW}/index.html — сначала npm run build`); process.exit(1); }
 
 const pick = (html, re) => html.match(re)?.[1] ?? '';
 const sentences = (t) => t.split(/(?<=[.!?…»])\s+/).filter(Boolean);
 
-report(fs.existsSync(OLD) ? OLD : null, NEW);
 
 function walk(dir, out = {}, rel = '') {
   for (const f of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
@@ -119,6 +122,15 @@ function report(oldDist, newDist) {
     const kb = Buffer.byteLength(html) / 1024;
     if (kb > 400) problems.push(`${url}: HTML ${kb.toFixed(0)} КБ`);
   }
+  {
+    const site = loadSite();
+    const maps = Object.keys(B).filter((f) => /^sitemap-\d+\.xml$/.test(f)).map((f) => fs.readFileSync(B[f], 'utf8'));
+    problems.push(...checkLlms({
+      llms: B['llms.txt'] ? fs.readFileSync(B['llms.txt'], 'utf8') : null,
+      indexing: !!site.indexing, sitemapUrls: sitemapLocs(maps), siteUrl: site.url, exists,
+    }));
+  }
+
   lines.push('## Проверки текущей сборки', ...(problems.length ? [...new Set(problems)].map((x) => `- ${x}`) : ['- замечаний нет']), '');
 
   const out = ws('.deploy/review-dist.md');
@@ -126,3 +138,33 @@ function report(oldDist, newDist) {
   fs.writeFileSync(out, lines.join('\n'));
   console.log(`изменённых страниц ${changed}, новых ${added.length}, пропало ${removed.length}, замечаний ${problems.length}\nотчёт: ${out}`);
 }
+
+// llms.txt: индексация открыта — файл есть, не пустой, без шаблонных остатков, каждая ссылка ведёт на страницу сборки и стоит в sitemap;
+// закрыта — файла быть не должно (иначе пустой или лишний файл отдаётся с ответом 200).
+// llms: текст файла или null; sitemapUrls — Set адресов из sitemap; exists(path) — есть ли страница в сборке.
+export function checkLlms({ llms, indexing, sitemapUrls, siteUrl, exists }) {
+  const problems = [];
+  if (!indexing) { if (llms != null) problems.push('llms.txt: индексация закрыта, а файл есть в сборке'); return problems; }
+  if (llms == null) return ['llms.txt: индексация открыта, а файла нет в сборке'];
+  if (!llms.trim()) return ['llms.txt: файл пустой'];
+  // только шаблонные следы: «<5%» и обычное слово в тексте замечанием не считаются
+  const traces = [['{{', /\{\{/], ['undefined', /[:=\[(]\s*undefined\b|\bundefined\s*[\])]/], ['HTML-тег', /<[a-z/!]/i]];
+  for (const [name, re] of traces) if (re.test(llms)) problems.push(`llms.txt: в тексте шаблонный след «${name}»`);
+  const urls = [...new Set([...llms.matchAll(/\]\((https?:\/\/[^)\s]+)\)/g)].map((m) => m[1]))];
+  for (const u of urls) {
+    let own = false;
+    try { own = new URL(u).origin === new URL(siteUrl).origin; } catch { /* битый адрес — чужой */ }
+    if (!own) { problems.push(`llms.txt: ссылка не на этот сайт ${u}`); continue; }
+    const p = new URL(u).pathname + new URL(u).search || '/';
+    if (!exists(p)) problems.push(`llms.txt: ссылка на несуществующую страницу ${u}`);
+    if (!sitemapUrls.has(u)) problems.push(`llms.txt: ссылки нет в sitemap ${u}`);
+  }
+  return problems;
+}
+
+// адреса из sitemap-0.xml, sitemap-1.xml и т. д. (поле loc)
+export function sitemapLocs(xmls) {
+  return new Set(xmls.flatMap((x) => [...x.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1])));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main();
