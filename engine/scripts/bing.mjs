@@ -1,6 +1,6 @@
 // Bing Webmaster Tools API для сайта из workspace/site.config.json. Ключ — BING_WEBMASTER_KEY в workspace/.env (Settings → API Access).
 //   node scripts/bing.mjs status   — сайт подтверждён ли, карты сайта, обход за последние дни (обошёл, в индексе, ошибки).
-//   node scripts/bing.mjs sitemap  — отправить sitemap-index.xml И каждую вложенную карту (sitemap-N.xml из dist/ и из оглавления); повторная отправка безопасна.
+//   node scripts/bing.mjs sitemap  — отправить сами карты (sitemap-N.xml из dist/ и из оглавления), а не оглавление sitemap-index.xml: его Bing часто не раскрывает; повторная отправка безопасна.
 //                                    Ответы по каждой карте — в workspace/данные/bing/sitemap-<дата>.json; ошибка любой карты — код выхода 1.
 //   node scripts/bing.mjs stats    — снимок (запросы, страницы, обход) в workspace/данные/bing/<дата>.json; раз в день.
 //   node scripts/bing.mjs submit [url…] — отправить страницы через API: без адресов — все из dist/, с адресами — ручная пачка.
@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadSite, readEnv, ws, ENGINE, localDate } from '../src/lib/workspace.mjs';
+import { sitemapLocs, sitemapTargets, distSitemaps } from './lib/sitemaps.mjs';
 
 const DATA = ws('данные/bing');
 const API = 'https://ssl.bing.com/webmaster/api.svc/json';
@@ -67,19 +68,7 @@ export function validateUrls(list, siteUrl) {
   return { valid, invalid };
 }
 
-// адреса <loc> из оглавления sitemap
-export function sitemapLocs(xml = '') {
-  return [...String(xml).matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map((m) => m[1]);
-}
-
-// что отправлять: оглавление и каждая вложенная карта (из оглавления и из файлов sitemap-N.xml в dist/)
-export function sitemapTargets({ files = [], indexXml = '', siteUrl }) {
-  const base = siteUrl.endsWith('/') ? siteUrl : `${siteUrl}/`;
-  const nested = new Set(sitemapLocs(indexXml).filter((u) => u.startsWith(base) && /\.xml$/.test(u) && !u.endsWith('sitemap-index.xml')));
-  for (const f of files) if (/^sitemap-\d+\.xml$/.test(f)) nested.add(`${base}${f}`);
-  const num = (u) => +(/sitemap-(\d+)\.xml/.exec(u)?.[1] ?? 1e9);
-  return [`${base}sitemap-index.xml`, ...[...nested].sort((a, b) => num(a) - num(b) || a.localeCompare(b))];
-}
+export { sitemapLocs, sitemapTargets };
 
 // состояние страницы по ответу GetUrlInfo; не объект — исключение (не «не обойдена»)
 export function classifyUrlInfo(info) {
@@ -153,6 +142,7 @@ async function status() {
   const feedList = asArray(feeds);
   for (const f of feedList) console.log(`sitemap ${f.Url}: ${f.Status || '—'}, адресов ${f.UrlCount ?? '—'}, прочитан ${bDate(f.LastCrawled) || 'ещё нет'}`);
   if (!feedList.length) console.log('карт сайта нет — node scripts/bing.mjs sitemap');
+  else if (feedList.every((f) => /sitemap-index\.xml$/.test(f.Url))) console.log('в Bing отправлено только оглавление — отправьте сами карты: node scripts/bing.mjs sitemap');
   let crawl;
   try { crawl = asArray(await call('GET', 'GetCrawlStats', { siteUrl: SITE })).slice(-7); } catch (e) {
     if (!(e instanceof BingError)) throw e;
@@ -162,9 +152,7 @@ async function status() {
 }
 
 async function sitemap() {
-  const indexFile = path.join(DIST, 'sitemap-index.xml');
-  const files = fs.existsSync(DIST) ? fs.readdirSync(DIST) : [];
-  const targets = sitemapTargets({ files, indexXml: fs.existsSync(indexFile) ? fs.readFileSync(indexFile, 'utf8') : '', siteUrl: SITE });
+  const targets = distSitemaps(DIST, SITE);
   const results = [];
   for (const [i, feedUrl] of targets.entries()) {
     if (i) await config.sleep(config.pauseMs);

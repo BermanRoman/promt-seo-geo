@@ -1,5 +1,5 @@
 // Яндекс Вебмастер для сайта из workspace/site.config.json.
-//   node scripts/webmaster.mjs setup  — добавить сайт, подтвердить файлом yandex_<код>.html, отправить sitemap.
+//   node scripts/webmaster.mjs setup  — добавить сайт, подтвердить файлом yandex_<код>.html, отправить сами карты sitemap-N.xml (не оглавление).
 //                                       Запускать, пока не скажет «готово»: после создания файла нужна заливка (npm run deploy).
 //   node scripts/webmaster.mjs status — подтверждён ли сайт, sitemap, квота переобхода, страницы в поиске, проблемы.
 //   node scripts/webmaster.mjs stats  — снимок статистики и пар «запрос × страница» в workspace/данные/вебмастер/<дата>.json
@@ -12,12 +12,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { webmaster, WmError } from './lib/webmaster.mjs';
-import { loadSite, readEnv, ws, localDate } from '../src/lib/workspace.mjs';
+import { distSitemaps } from './lib/sitemaps.mjs';
+import { loadSite, readEnv, ws, ENGINE, localDate } from '../src/lib/workspace.mjs';
 
 const STATS_DIR = ws('данные/вебмастер');
 const site = loadSite();
 const SITE = site.url;
-const SITEMAP = `${SITE}/sitemap-index.xml`;
 
 export function client() {
   return webmaster({ token: readEnv().YANDEX_WEBMASTER_TOKEN, siteUrl: SITE, stateFile: ws('.deploy/webmaster.json') });
@@ -96,8 +96,10 @@ async function setup(wm) {
     console.log('сайт подтверждён');
   }
   const maps = await wm.sitemaps();
-  if (maps.some((m) => m.sitemap_url === SITEMAP)) console.log(`sitemap уже отправлен: ${SITEMAP}`);
-  else { await wm.addSitemap(SITEMAP); console.log(`sitemap отправлен: ${SITEMAP}`); }
+  for (const url of distSitemaps(path.join(ENGINE, 'dist'), SITE)) {
+    if (maps.some((m) => m.sitemap_url === url)) console.log(`sitemap уже отправлен: ${url}`);
+    else { await wm.addSitemap(url); console.log(`sitemap отправлен: ${url}`); }
+  }
   console.log('готово: дальше post-deploy сам ставит изменённые страницы на переобход и раз в день сохраняет статистику');
 }
 

@@ -1,7 +1,10 @@
 // Тесты чистых функций bing/gsc/webmaster и повторов Bing на подменённом fetch. Реальных API и ключей нет.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { distSitemaps } from './lib/sitemaps.mjs';
 import { fileURLToPath } from 'node:url';
 
 process.env.WORKSPACE = fileURLToPath(new URL('../../examples/demo', import.meta.url));
@@ -27,10 +30,20 @@ test('bing: shouldRetry — ThrottleHost, 429, 5xx, но не 400/404', () => {
   assert.ok(!bing.shouldRetry({ status: 404 }));
 });
 
-test('bing: sitemapTargets — оглавление и все вложенные карты', () => {
+test('sitemaps: distSitemaps — сами карты из сборки', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'maps-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'sitemap-index.xml'), `<sitemapindex><sitemap><loc>${SITE}/sitemap-0.xml</loc></sitemap></sitemapindex>`);
+    fs.writeFileSync(path.join(dir, 'sitemap-0.xml'), '<urlset></urlset>');
+    assert.deepEqual(distSitemaps(dir, SITE), [`${SITE}/sitemap-0.xml`]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('bing: sitemapTargets — сами карты без оглавления; без карт — оглавление', () => {
   const xml = `<sitemapindex><sitemap><loc>${SITE}/sitemap-0.xml</loc></sitemap><sitemap><loc>https://other.ru/sitemap-9.xml</loc></sitemap></sitemapindex>`;
   const t = bing.sitemapTargets({ files: ['sitemap-1.xml', 'sitemap-0.xml', 'index.html'], indexXml: xml, siteUrl: SITE });
-  assert.deepEqual(t, [`${SITE}/sitemap-index.xml`, `${SITE}/sitemap-0.xml`, `${SITE}/sitemap-1.xml`]);
+  assert.deepEqual(t, [`${SITE}/sitemap-0.xml`, `${SITE}/sitemap-1.xml`]);
+  assert.deepEqual(bing.sitemapTargets({ files: [], indexXml: '', siteUrl: SITE }), [`${SITE}/sitemap-index.xml`]);
 });
 
 test('bing: classifyUrlInfo и не-массивный/не-объектный ответ', () => {
