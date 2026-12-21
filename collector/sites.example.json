@@ -1,0 +1,25 @@
+{
+  "googleProperty": "sc-domain:example.ru",
+  "googleNightly": 1800,
+  "googleMinutes": 40,
+  "bingNightly": 360,
+  "bingPause": 2,
+  "recheckDays": 7,
+  "timezone": "Europe/Moscow",
+  "timezoneLabel": "МСК",
+  "logsDir": "logs",
+  "logPattern": "{host}.access.log*",
+  "wwwDir": "www",
+  "loginStub": false,
+  "sites": [
+    "blog.example.ru",
+    "shop.example.ru"
+  ],
+  "dashboard": "blog.example.ru/dashboard",
+  "dashboardHide": [],
+  "securityAllow": {},
+  "names": {
+    "blog.example.ru": "Блог",
+    "shop.example.ru": "Магазин"
+  }
+}

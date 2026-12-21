@@ -6,6 +6,9 @@ node_modules/
 dist/
 .DS_Store
 vendor/
+collector/data/
+collector/secrets/
+collector/sites.json
 examples/demo/public/
 examples/demo/.deploy/
 examples/demo/данные/

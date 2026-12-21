@@ -1,0 +1,128 @@
+<?php
+// Выводы простыми словами: что требует внимания, что хорошего, когда роботы заходили в последний раз.
+// Эти же выводы попадают в summary.json (attention), чтобы их читали и сессии, и дашборд.
+declare(strict_types=1);
+
+const MONTHS_RU = ['', 'января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+
+function siteName(string $host): string { return Ctx::$config['names'][$host] ?? $host; }
+
+function humanDate(?string $d): string
+{
+    if (!$d) return 'ни разу';
+    if ($d >= today()) return 'сегодня';
+    if ($d === daysAgo(1)) return 'вчера';
+    return (int) substr($d, 8, 2) . ' ' . MONTHS_RU[(int) substr($d, 5, 2)];
+}
+
+function plural(int $n, string $one, string $few, string $many): string
+{
+    $a = $n % 100; $b = $n % 10;
+    return $n . ' ' . ($a >= 11 && $a <= 14 ? $many : ($b === 1 ? $one : ($b >= 2 && $b <= 4 ? $few : $many)));
+}
+
+// все сохранённые дни журнала сайта, от старых к новым
+function logDays(string $host): array
+{
+    $out = [];
+    foreach (glob(Ctx::$data . "/$host/logs/*.json") ?: [] as $f) { $j = readJson($f); if ($j) $out[$j['date']] = $j; }
+    ksort($out);
+    return $out;
+}
+
+// когда робот в последний раз запрашивал страницы сайта: сервис → дата
+function lastSeen(array $days): array
+{
+    $seen = [];
+    foreach ($days as $d => $j) foreach ($j['rows'] as $r) if ($r['type'] === 'index') $seen[$r['who']] = $d;
+    return $seen;
+}
+
+// нейросети за последние 7 полных дней: сервис → [user, search, train, click]; и страницы, которые читали по просьбе людей
+function aiWeek(array $days): array
+{
+    $from = daysAgo(7); $by = []; $pages = [];
+    foreach ($days as $d => $j) {
+        if ($d < $from || $d >= today()) continue;
+        foreach ($j['rows'] as $r) {
+            if (!in_array($r['type'], ['user', 'search', 'train', 'click'], true)) continue;
+            $who = in_array($r['who'], ['OpenAI', 'Anthropic'], true) ? ['OpenAI' => 'ChatGPT', 'Anthropic' => 'Claude'][$r['who']] : $r['who'];
+            $by[$who][$r['type']] = ($by[$who][$r['type']] ?? 0) + $r['n'];
+            if (in_array($r['type'], ['user', 'click'], true) && $r['path'] !== null) $pages[$r['path']] = ($pages[$r['path']] ?? 0) + $r['n'];
+        }
+    }
+    arsort($pages);
+    return [$by, array_slice($pages, 0, 8, true)];
+}
+
+function buildAttention(array $sites): array
+{
+    $items = [];
+    $add = function (string $level, string $title, string $text) use (&$items) { $items[] = ['level' => $level, 'title' => $title, 'text' => $text]; };
+    $names = fn(array $hosts) => implode(', ', array_map('siteName', $hosts));
+
+    // сбор не работает — об этом первым делом
+    $src = ['logs' => 'журналы хостинга', 'google' => 'Google', 'yandex' => 'Яндекс', 'bing' => 'Bing'];
+    foreach ($src as $k => $name) {
+        $h = Ctx::$health[$k] ?? null;
+        if ($h && empty($h['ok'])) $add('high', "Не собираются данные: $name", 'Причина: ' . ($h['error'] ?? 'неизвестна') . '. Цифры этого источника на странице могут быть старыми или пустыми.');
+    }
+
+    try { securityAttention($sites, $add); } catch (Throwable $e) { say('безопасность: сбой — ' . $e->getMessage()); }
+
+    // Яндекс: сайт подтверждён, а страниц в поиске нет
+    $empty = []; $was = [];
+    foreach ($sites as $host => $s) {
+        $y = $s['yandex'] ?? null;
+        if (!$y || $y['status'] !== 'подтверждён' || $s['urls'] < 2 || ($y['searchable'] ?? null) !== 0) continue;
+        $empty[] = $host;
+        $hist = array_filter(array_map(fn($p) => $p['inSearch'] ?? null, readJson(Ctx::$data . "/$host/yandex/history.json", [])));
+        if ($hist) $was[] = siteName($host) . ' — ' . max($hist) . ' (' . humanDate(array_search(max($hist), $hist)) . ')';
+    }
+    if ($empty) {
+        $add('high', 'Яндекс не показывает в поиске ни одной страницы: ' . $names($empty),
+            'Так отвечает Яндекс Вебмастер. ' . ($was ? 'Раньше страницы в поиске были: ' . implode(', ', $was) . '. ' : '')
+            . 'Стоит открыть кабинет Вебмастера и проверить живую выдачу: это может быть и настоящим исключением страниц, и задержкой данных.');
+    }
+
+    foreach ($sites as $host => $s) {
+        $n = siteName($host);
+        if (isset($s['google']) && $s['google']['notIndexed'] > 0) {
+            $g = $s['google'];
+            $share = $g['checked'] ? $g['notIndexed'] / $g['checked'] : 0;
+            $add($share >= 0.3 ? 'high' : 'mid', "$n: Google не взял в индекс " . plural($g['notIndexed'], 'страницу', 'страницы', 'страниц') . " из {$g['checked']}",
+                'Google знает об этих страницах, но в поиске их нет. Список — в карточке сайта. Чаще всего помогают ссылки на страницу с других страниц сайта и время.');
+        }
+        $b = $s['bing'] ?? null;
+        if ($b && $b['status'] === 'подтверждён' && $b['checked'] >= 10 && $b['crawled'] === 0) {
+            $add('mid', "$n: Bing не обошёл ни одной страницы", "Проверено {$b['checked']} адресов, Bing не заходил ни на один. Через Bing страницы находят Copilot и ChatGPT, поэтому это важно для нейросетей.");
+        }
+        foreach (['yandex' => 'Яндекс Вебмастер', 'bing' => 'Bing Webmaster'] as $k => $cab) {
+            if (($s[$k]['status'] ?? 'подтверждён') !== 'подтверждён') $add('mid', "$n: сайта нет в кабинете «{$cab}»", 'Пока сайт не добавлен и не подтверждён, данных по нему не будет. Добавить его — отдельное поручение, сборщик сам ничего не добавляет.');
+        }
+        // поисковый робот давно не заходил (только если журналов хватает, чтобы судить)
+        if ($s['logs']['history'] >= 5) {
+            foreach (['Google', 'Яндекс'] as $bot) {
+                $last = $s['logs']['lastSeen'][$bot] ?? null;
+                if ($last === null || $last < daysAgo(5)) {
+                    $add('mid', "$n: робот «{$bot}» не читал страницы " . ($last ? 'с ' . humanDate($last) : "за все {$s['logs']['history']} дней журналов"),
+                        'Пока робот не заходит, новые и изменённые страницы в этот поиск не попадут.');
+                }
+            }
+        }
+    }
+
+    // хорошие новости
+    $in = count(array_filter(Ctx::$changes, fn($c) => str_contains($c['what'], 'вошла в индекс') || str_contains($c['what'], 'появилась в поиске') || str_contains($c['what'], 'обойдена')));
+    if ($in) $add('good', 'За последний сбор в поиск добавилось: ' . plural($in, 'страница', 'страницы', 'страниц'), 'Какие именно — в разделе «Что изменилось».');
+    foreach ($sites as $host => $s) {
+        $user = array_sum(array_map(fn($v) => ($v['user'] ?? 0), $s['logs']['ai']));
+        $click = array_sum(array_map(fn($v) => ($v['click'] ?? 0), $s['logs']['ai']));
+        if ($user >= 10 || $click >= 1) {
+            $add('good', siteName($host) . ': нейросети открывали страницы по просьбе людей ' . plural($user, 'раз', 'раза', 'раз') . ' за неделю'
+                . ($click ? ', людей перешло из ответов: ' . $click : ''), 'Это значит, что сайт попадает в ответы нейросетей на живые вопросы.');
+        }
+    }
+    usort($items, fn($a, $b) => array_search($a['level'], ['high', 'mid', 'good']) <=> array_search($b['level'], ['high', 'mid', 'good']));
+    return $items;
+}
