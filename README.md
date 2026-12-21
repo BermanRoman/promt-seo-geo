@@ -66,7 +66,7 @@
 - `.agents/skills/` — этапы: `onboarding`, `voice`, `import`, `audit`, `infrastructure`, `design`, `launch`, `material-ready`, `report`, `checkup`.
 - `roles/` — исполнители: `razbor-writer`, `topic-writer`, `topic-updater`, `copy-editor`, `razbor-checker`, `search-reader`, `site-reviewer`.
 - `.claude/` и `.codex/` — тонкие входы для Claude Code и Codex, ведут в канон.
-- `knowledge/` — правила: разборы и живые темы, семантика и допуск, поиск и нейросети, закон РФ, безопасность, инфостиль.
+- `knowledge/` — правила: разборы и живые темы, семантика и допуск, поиск и нейросети, закон РФ, безопасность, инфостиль, дизайн по замерам.
 - `engine/` — движок сайта на Astro и скрипты (сборка, выкладка по SSH, IndexNow, Яндекс Вебмастер, Search Console, Bing, импорт из Telegram, приёмка, проверки); тесты — `npm test`.
 - `collector/` — сборщик индексации (PHP 8.2 без зависимостей): раз в ночь на хостинге собирает журналы, Google, Яндекс и Bing по всем сайтам, даёт сводку и дашборд под паролем; проверка — `bash collector/tests/smoke.sh`.
 - `dependencies.json` и `scripts/check-dependencies.mjs` — закреплённый канон копирайтинга в `vendor/`.

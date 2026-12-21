@@ -39,6 +39,8 @@ h1, h2, h3 { font-family: var(--font-head); line-height: 1.25; }
   padding: 18px 22px; border-radius: 999px; background: var(--cta-bg); color: var(--cta-text); text-decoration: none;
   font: 700 17px/1.2 var(--font-body); transition: transform .12s ease; }
 .cta:hover { transform: translateY(-1px); }
+.cta:active { transform: translateY(1px) scale(.99); }
+@media (prefers-reduced-motion: reduce) { .cta { transition: none; } .cta:hover, .cta:active { transform: none; } }
 .cta-caption { text-align: center; color: var(--muted); font-size: var(--fs-meta); margin: 0 0 24px; }
 
 /* разбор и тема */
