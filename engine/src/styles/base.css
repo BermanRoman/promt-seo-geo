@@ -6,7 +6,7 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 400 var(--fs-
 a { color: var(--accent); }
 img { max-width: 100%; height: auto; }
 .wrap { max-width: var(--measure); margin: 0 auto; padding: 0 clamp(16px, 4vw, 32px); }
-h1, h2, h3 { font-family: var(--font-head); line-height: 1.25; }
+h1, h2, h3 { font-family: var(--font-head); line-height: 1.25; text-wrap: balance; }
 
 .page-head { margin: 44px 0 28px; }
 .page-head h1 { font-size: var(--fs-h1); margin: 0 0 10px; }
