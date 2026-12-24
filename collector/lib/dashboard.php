@@ -163,6 +163,23 @@ function dashSecurity(array $sites): string
     return $o;
 }
 
+// длинные запросы: по пять на сайт, название сайта — только в первой строке
+function dashLong(array $sites): string
+{
+    $o = ''; $min = longMin();
+    foreach ($sites as $host => $s) {
+        foreach (array_slice($s['longQueries']['rows'] ?? [], 0, 5) as $i => $r) {
+            $page = $r['page'] !== null ? '<a href="https://' . h($host . $r['page']) . '" target="_blank" rel="noopener">' . h($r['page']) . '</a>' : '<span class="zero">—</span>';
+            $o .= '<tr' . ($i === 0 && $o !== '' ? ' class="grp"' : '') . '><td>' . ($i === 0 ? '<b>' . h(siteName($host)) . '</b>' : '') . '</td><td>' . h($r['query']) . '</td>'
+                . '<td class="num">' . $r['shows'] . '</td><td class="num">' . ($r['clicks'] ?: '<span class="zero">0</span>') . '</td><td class="num">' . h($r['position'] ?? '—') . '</td>'
+                . '<td>' . $page . '</td><td>' . h(SOURCE_NAMES[$r['source']] ?? $r['source']) . '</td></tr>';
+        }
+    }
+    if ($o === '') return '<p>Запросов от ' . plural($min, 'слова', 'слов', 'слов') . ' пока нет.</p>';
+    return '<div class="scroll"><table class="long"><tr><th>Сайт</th><th>Запрос</th><th class="num">Показы</th><th class="num">Клики</th><th class="num">Место</th><th>Страница</th><th>Поисковик</th></tr>' . $o . '</table></div>'
+        . '<p class="note">Запросы от ' . plural($min, 'слова', 'слов', 'слов') . ': так же люди спрашивают нейросети. Много показов и мало кликов — на странице стоит дать прямой ответ. Google — за 28 дней, Яндекс — за 7, Bing — за 35. Список неполный: редкие запросы поисковики не раскрывают.</p>';
+}
+
 function dashboardContent(array $sum): string
 {
     // сайты из dashboardHide собираются как прежде, но на странице не показываются: ни карточкой, ни в общих цифрах, ни в изменениях
@@ -199,6 +216,8 @@ function dashboardContent(array $sum): string
     } else $o .= '<p>С прошлого сбора ничего не изменилось.</p>';
     $o .= '</section>';
 
+    $o .= '<section><h2>Длинные запросы</h2>' . dashLong($sum['sites']) . '</section>';
+
     $o .= '<section><h2>Безопасность за неделю</h2>' . dashSecurity($sum['sites']) . '</section>';
 
     // «Что требует внимания» — внизу, только важное; остальные выводы остаются в summary.txt
@@ -219,7 +238,7 @@ function buildDashboard(): void
     $sum = readJson(Ctx::$data . '/summary.json');
     if (!$sum) throw new RuntimeException('нет summary.json');
     // сводка от прежней версии кода — пересобрать, прежде чем рисовать
-    if (!isset($sum['attention'])) { buildSummary(); $sum = readJson(Ctx::$data . '/summary.json'); }
+    if (!isset($sum['attention']) || !isset(reset($sum['sites'])['longQueries'])) { buildSummary(); $sum = readJson(Ctx::$data . '/summary.json'); }
     $out = getenv('COLLECTOR_DASH_OUT') ?: Ctx::$www . '/' . Ctx::$config['dashboard'] . '/index.html';
     if (!is_dir(dirname($out))) mkdir(dirname($out), 0755, true);
     // открытый текст на диск не пишется: в файл уходит только зашифрованная страница

@@ -2,6 +2,7 @@
 // Сводка по всем сайтам (summary.json, summary.txt) и изменения с прошлого сбора (changes/<дата>.json).
 declare(strict_types=1);
 
+const SOURCE_NAMES = ['google' => 'Google', 'yandex' => 'Яндекс', 'bing' => 'Bing'];
 const TYPE_NAMES = ['index' => 'поисковики', 'search' => 'ИИ-поиск', 'user' => 'ИИ по запросу человека', 'train' => 'обучение ИИ', 'misc' => 'прочие', 'click' => 'переходы из ИИ'];
 
 function logWindow(string $host, int $days): array
@@ -84,6 +85,8 @@ function siteSummary(string $host): array
     [$ai, $aiPages] = aiWeek($all);
     $s['logs'] = ['history' => count($all), 'lastSeen' => lastSeen($all), 'ai' => $ai, 'aiPages' => $aiPages, 'days' => count($win), 'from' => $win ? array_key_first($win) : null, 'to' => $win ? array_key_last($win) : null,
         'pagesByType' => $types, 'pagesByBot' => array_slice($bots, 0, 15, true)];
+    $long = longQueries($host);
+    $s['longQueries'] = ['min' => longMin(), 'collected' => longCollected($host), 'total' => count($long), 'rows' => array_slice($long, 0, 20)];
     try { $s['security'] = securityWeek($host, $all); }
     catch (Throwable $e) { $s['security'] = null; say("безопасность $host: сбой — " . $e->getMessage()); }
     return $s;
@@ -124,6 +127,15 @@ function buildSummary(): void
     $t[] = '';
     $t[] = 'Что требует внимания:';
     foreach ($sum['attention'] as $it) $t[] = '  ' . ['high' => '[важно]', 'mid' => '[посмотреть]', 'good' => '[хорошо]'][$it['level']] . ' ' . $it['title'];
+    $t[] = '';
+    $t[] = 'Длинные запросы (от ' . longMin() . ' слов), по которым сайт уже показывается: показы / клики / место — по пять на сайт';
+    foreach ($sum['sites'] as $host => $s) {
+        if (!$s['longQueries']['total']) { $t[] = "  $host: " . ($s['longQueries']['collected'] ? 'нет' : 'нет данных'); continue; }
+        $t[] = "  $host: всего {$s['longQueries']['total']}";
+        foreach (array_slice($s['longQueries']['rows'], 0, 5) as $r) {
+            $t[] = "    {$r['shows']} / {$r['clicks']} / " . $n($r['position']) . ' — ' . $r['query'] . ' (' . SOURCE_NAMES[$r['source']] . ($r['page'] !== null ? ", {$r['page']}" : '') . ')';
+        }
+    }
     $t[] = '';
     $t[] = 'Безопасность за 7 дней (попытки взлома по журналам, сборщик никого не блокирует):';
     foreach ($sum['sites'] as $host => $s) {

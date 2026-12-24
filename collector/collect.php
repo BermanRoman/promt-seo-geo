@@ -8,7 +8,7 @@ declare(strict_types=1);
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 set_time_limit(0);
 ini_set('memory_limit', '512M');
-foreach (['util', 'security', 'logs', 'google', 'yandex', 'bing', 'insights', 'summary', 'dashboard'] as $m) require __DIR__ . "/lib/$m.php";
+foreach (['util', 'security', 'logs', 'google', 'yandex', 'bing', 'insights', 'longqueries', 'summary', 'dashboard'] as $m) require __DIR__ . "/lib/$m.php";
 try { boot(__DIR__); } catch (Throwable $e) { fwrite(STDERR, 'сборщик не запущен: ' . $e->getMessage() . "\n"); exit(1); }
 
 $cmd = $argv[1] ?? '';

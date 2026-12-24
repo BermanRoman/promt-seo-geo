@@ -1,5 +1,5 @@
 <?php
-// Google Search Console, только чтение: индексация адресов (URL Inspection) и статистика запросов по дням.
+// Google Search Console, только чтение: индексация адресов (URL Inspection), статистика запросов по дням, длинные запросы.
 // Ключ — сервисный аккаунт; сборщику хватает права «Ограниченный», область доступа webmasters.readonly.
 // Ресурс sc-domain один на все поддомены, поэтому квота проверок (2000 адресов в сутки) общая на все сайты.
 declare(strict_types=1);
@@ -129,6 +129,33 @@ function googleInspectAll(array $hosts, string $property, ?int $max): array
     return [$done, $stopped, $errors, count($queue) - $n];
 }
 
+// строки статистики поиска по одному сайту (страницы этого хоста внутри общего ресурса)
+function googleAnalytics(string $host, string $property, string $from, string $to, array $dims, int $limit, array $more = []): array
+{
+    return googleCall('POST', 'https://searchconsole.googleapis.com/webmasters/v3/sites/' . rawurlencode($property) . '/searchAnalytics/query', [
+        'startDate' => $from, 'endDate' => $to, 'dimensions' => $dims, 'rowLimit' => $limit,
+        'dimensionFilterGroups' => [['filters' => [['dimension' => 'page', 'operator' => 'contains', 'expression' => "//$host/"], ...$more]]],
+    ])['rows'] ?? [];
+}
+
+// Длинные запросы за 28 дней вместе со страницей, которая по ним показывалась: один запрос к Google на сайт за ночь.
+// У запроса остаётся страница с наибольшим числом показов, цифры — этой страницы. Короткие запросы отсекает сам Google:
+// он отдаёт строки по убыванию кликов, и без отбора предел строк срезал бы как раз запросы без кликов.
+function googleLong(string $host, string $property): int
+{
+    $from = daysAgo(30); $to = daysAgo(3); $min = longMin(); $best = [];
+    $rows = googleAnalytics($host, $property, $from, $to, ['query', 'page'], 25000,
+        [['dimension' => 'query', 'operator' => 'includingRegex', 'expression' => '^\\s*(\\S+\\s+){' . ($min - 1) . ',}\\S+']]);
+    if (count($rows) >= 25000) say("Google $host: длинных запросов больше предела выдачи, список неполный");
+    foreach ($rows as $r) {
+        $query = $r['keys'][0];
+        if (wordCount($query) < $min || (isset($best[$query]) && $best[$query]['shows'] >= $r['impressions'])) continue;
+        $best[$query] = ['query' => $query, 'page' => pathOf($r['keys'][1]), 'shows' => $r['impressions'], 'clicks' => $r['clicks'], 'position' => round($r['position'], 1)];
+    }
+    writeJson(Ctx::$data . "/$host/google/long.json", ['period' => [$from, $to], 'min' => $min, 'rows' => array_values($best)]);
+    return count($best);
+}
+
 // Статистика запросов дозаписью: новые дни и перепроверка последних десяти (данные Google отстают на 2–3 дня).
 // Один запрос даёт итоги по дням; запросы и страницы берутся только за дни, где были показы.
 function googleQueries(string $host, string $property): int
@@ -139,10 +166,7 @@ function googleQueries(string $host, string $property): int
     // последние 10 дней перезапрашиваются каждую ночь: день, который Google ещё не закрыл, сначала приходит пустым
     $start = $totals ? min(date('Y-m-d', strtotime(max(array_keys($totals))) + 86400), daysAgo(12)) : daysAgo(30);
     if ($start > $end) return 0;
-    $api = 'https://searchconsole.googleapis.com/webmasters/v3/sites/' . rawurlencode($property) . '/searchAnalytics/query';
-    $filter = [['filters' => [['dimension' => 'page', 'operator' => 'contains', 'expression' => "//$host/"]]]];
-    $q = fn(string $from, string $to, array $dims, int $limit) => googleCall('POST', $api,
-        ['startDate' => $from, 'endDate' => $to, 'dimensions' => $dims, 'dimensionFilterGroups' => $filter, 'rowLimit' => $limit])['rows'] ?? [];
+    $q = fn(string $from, string $to, array $dims, int $limit) => googleAnalytics($host, $property, $from, $to, $dims, $limit);
     $byDay = [];
     foreach ($q($start, $end, ['date'], 1000) as $r) $byDay[$r['keys'][0]] = $r;
     $n = 0;
@@ -184,6 +208,16 @@ function collectGoogle(?string $only, ?int $max): void
         } catch (ApiError $e) {
             say("Google $host: " . $e->getMessage());
             $errors[] = "$host: " . $e->getMessage();
+            if ($e->getCode() === 429 || $e->getCode() === 403) break;
+        }
+    }
+    // длинные запросы — отдельным кругом: их сбой не оставляет другие сайты без статистики дней
+    foreach ($hosts as $host) {
+        try {
+            say("Google $host: длинных запросов " . googleLong($host, $property));
+        } catch (ApiError $e) {
+            say("Google $host, длинные запросы: " . $e->getMessage());
+            $errors[] = "$host, длинные запросы: " . $e->getMessage();
             if ($e->getCode() === 429 || $e->getCode() === 403) break;
         }
     }

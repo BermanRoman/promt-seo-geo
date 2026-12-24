@@ -23,6 +23,17 @@ UA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/14
 printf 'DASHBOARD_PASSWORD=proverka-sborshchika-2026\n' > "$T/ws/.env"
 WORKSPACE="$T/ws" node tools/make-dashboard-key.mjs >/dev/null
 export COLLECTOR_CONFIG="$T/sites.json" COLLECTOR_DATA="$T/data" COLLECTOR_LOGS="$T/logs" COLLECTOR_WWW="$T/www" COLLECTOR_ENV="$T/none" COLLECTOR_GSC_KEY="$T/none.json" COLLECTOR_DASH_KEY="$T/ws/.secrets/collector-dashboard.json" COLLECTOR_DASH_OUT="$T/out/index.html"
+mkdir -p "$T/data/$H/google"
+cat > "$T/data/$H/google/long.json" <<J
+{"period":["$(date -v-30d +%F 2>/dev/null || date -d "30 days ago" +%F)","$(date +%F)"],"min":6,"rows":[{"query":"как выбрать сервис для приёма платежей на сайте","page":"/posts/a/","shows":40,"clicks":0,"position":8.2},{"query":"приём платежей","page":"/","shows":90,"clicks":3,"position":5}]}
+J
+mkdir -p "$T/data/$H/bing" "$T/data/$H/yandex"
+cat > "$T/data/$H/bing/latest.json" <<J
+{"date":"$(date +%F)","status":"подтверждён","queries":[{"date":"$(date +%F)","key":"сколько стоит приём платежей для небольшого магазина","impressions":3,"clicks":0,"position":4},{"date":"","key":"сколько стоит приём платежей для небольшого магазина","impressions":4,"clicks":1,"position":null}]}
+J
+cat > "$T/data/$H/yandex/latest.json" <<J
+{"date":"$(date +%F)","status":"подтверждён","summary":{"searchable":2},"problems":[],"queries":[{"query":"можно ли принимать оплату на сайте без кассы","shows":5,"clicks":0,"position":7.1}]}
+J
 php collect.php logs >/dev/null
 php collect.php dashboard >/dev/null
 fail() { echo "✗ $1"; exit 1; }
@@ -30,9 +41,13 @@ S="$T/data/summary.txt"
 test -s "$S" || fail "нет summary.txt"
 test -s "$T/data/summary.json" || fail "нет summary.json"
 grep -rq "GPTBot" "$T/data" || fail "робот нейросети не учтён"
+grep -q "как выбрать сервис для приёма платежей на сайте (Google, /posts/a/)" "$S" || fail "длинный запрос не попал в сводку"
+grep -q "7 / 1 / 4 — сколько стоит приём платежей для небольшого магазина (Bing)" "$S" || fail "Bing: даты одного запроса не сложены"
+grep -q "можно ли принимать оплату на сайте без кассы (Яндекс)" "$S" || fail "длинный запрос Яндекса не попал в сводку"
+if grep -q "— приём платежей (" "$S"; then fail "короткий запрос попал в длинные"; fi
 grep -rq '"probes": *2' "$T/data" || fail "попытки взлома не посчитаны (ждали 2)"
 # приватность: в данных нет IP, сырых строк и параметров запросов
 if grep -rqE "203\.0\.113|198\.51\.100|utm_source|Macintosh" "$T/data" "$T/out"; then fail "в данных остались IP, параметры или подпись браузера"; fi
 test -s "$T/out/index.html" || fail "дашборд не собран"
-if grep -q "GPTBot\|posts/a" "$T/out/index.html"; then fail "дашборд не зашифрован"; fi
-echo "✓ сборщик: журнал разобран, сводка и зашифрованный дашборд собраны, личных данных в выводе нет"
+if grep -q "GPTBot\|posts/a\|как выбрать сервис" "$T/out/index.html"; then fail "дашборд не зашифрован"; fi
+echo "✓ сборщик: журнал разобран, длинные запросы отобраны, сводка и зашифрованный дашборд собраны, личных данных в выводе нет"
