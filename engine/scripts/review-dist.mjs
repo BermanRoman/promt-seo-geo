@@ -5,11 +5,14 @@
 //   node scripts/review-dist.mjs --new <папка>    — что сравнивать (по умолчанию engine/dist; сборку скрипт не запускает)
 //   node scripts/review-dist.mjs --snapshot       — запомнить текущий dist как «залитое» (deploy.sh делает это после заливки)
 // Нет базы — отчёт только о проверках текущей сборки. Отчёт: workspace/.deploy/review-dist.md.
-// Плюс проверки текущей сборки: битые внутренние ссылки, OG-картинки, скрытые символы, вес страницы.
+// Плюс проверки текущей сборки: битые внутренние ссылки, OG-картинки, скрытые символы, вес страницы, секреты в dist/,
+// активная разметка на страницах.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadSite, ENGINE, ws } from '../src/lib/workspace.mjs';
+import { distLeaks } from './lib/predeploy.mjs';
+import { markupProblems } from './lib/markup.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(`--${name}`); return i === -1 ? undefined : args[i + 1]; };
@@ -130,6 +133,9 @@ function report(oldDist, newDist) {
       indexing: !!site.indexing, sitemapUrls: sitemapLocs(maps), siteUrl: site.url, exists,
     }));
   }
+
+  problems.push(...distLeaks(newDist, ws()));
+  try { problems.push(...markupProblems(newDist, ws(), loadSite())); } catch (e) { problems.push(e.message); }
 
   lines.push('## Проверки текущей сборки', ...(problems.length ? [...new Set(problems)].map((x) => `- ${x}`) : ['- замечаний нет']), '');
 

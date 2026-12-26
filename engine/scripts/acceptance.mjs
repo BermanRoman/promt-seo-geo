@@ -17,6 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { localDate } from '../src/lib/workspace.mjs';
 import { STAGES, targetOf, sha256, packetSha, buildPacket, readRegistry, writeRegistry, cardQuery, cardProblem, acceptanceErrors, publishedPages, publishedErrors, readPublished, BASELINE } from './lib/acceptance.mjs';
+import { readFm, isRejected } from './lib/frontmatter.mjs';
 
 const die = (msg) => { console.error(msg); process.exit(1); };
 
@@ -49,6 +50,7 @@ function packet(slug, opt) {
 function record(slug, opt) {
   const t = need(slug);
   if (!STAGES.includes(opt.stage)) die(`--stage: ${STAGES.join(' | ')}`);
+  if (isRejected(readFm(t.raw).data)) die(`${slug}: страница снята прорабом (rejected) — приёмка не записывается`);
   const problem = cardProblem(slug, t.kind);
   if (problem) die(problem);
   const card = cardQuery(slug);

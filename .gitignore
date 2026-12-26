@@ -13,3 +13,5 @@ examples/demo/public/
 examples/demo/.deploy/
 examples/demo/данные/
 engine/.astro/
+engine/.dist-stamp.json
+engine/.dist.lock*

@@ -5,20 +5,22 @@
 //                                                  должно совпасть с числом найденных, иначе ошибка
 // Выход 1, если есть ошибки (публиковать нельзя); «внимание» — на усмотрение прораба.
 // Правила — knowledge/razbor-rules.md и knowledge/legal-ru.md; свои запрещённые слова и домены — workspace/lint.json:
-// { "bannedDomains": [...], "bannedWords": [...] }.
+// { "bannedDomains": [...], "bannedWords": [...] }; там же allowedMarkup для проверки готового HTML (lib/markup.mjs).
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parse as parseYaml } from 'yaml';
-import { val, list, explainerMeta } from './lib/frontmatter.mjs';
+import { val, list, explainerMeta, isMd } from './lib/frontmatter.mjs';
 import { ws, loadSite } from '../src/lib/workspace.mjs';
+import { readLint } from './lib/lint-config.mjs';
 
 const site = loadSite();
 const DIR = ws('content/explained');
 const PENDING = path.join(DIR, '_pending');
 const MATERIALS = ws('content/materials');
 const RUBRICS = site.rubrics.map((r) => r.slug);
-const extra = fs.existsSync(ws('lint.json')) ? JSON.parse(fs.readFileSync(ws('lint.json'), 'utf8')) : {};
+let extra;
+try { extra = readLint(ws()); } catch (e) { console.error(e.message); process.exit(1); }
 const args = process.argv.slice(2);
 const checkLinks = args.includes('--links');
 const slugs = args.filter((a) => !a.startsWith('--'));
@@ -34,7 +36,7 @@ const AI_MARKS = /Claude|Anthropic|ChatGPT|Generated with|Co-Authored-By|ней�
 const VPN = /(?<!\p{L})(VPN|ВПН)(?!\p{L})|обход\p{L}* блокировок/iu;
 const WORDS = (extra.bannedWords ?? []).length ? new RegExp(`(?<!\\p{L})(${extra.bannedWords.join('|')})(?!\\p{L})`, 'iu') : null;
 
-const mdIn = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.md')).map((f) => path.join(dir, f)) : []);
+const mdIn = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter(isMd).map((f) => path.join(dir, f)) : []);
 const files = slugs.length
   ? slugs.flatMap((s) => [path.join(PENDING, `${s}.md`), path.join(DIR, `${s}.md`)].filter(fs.existsSync).slice(0, 1))
   : [...mdIn(DIR).filter((p) => { const m = explainerMeta(fs.readFileSync(p, 'utf8')); return m.draft && !m.rejected; }), ...mdIn(PENDING)];
@@ -71,6 +73,9 @@ for (const file of files) {
   if (site.region === 'ru' && VPN.test(body + fm)) err.push(`VPN/обход блокировок: «${(body + fm).match(VPN)[0]}»`);
   if (WORDS && WORDS.test(body + fm)) err.push(`запрещённое слово из lint.json: «${(body + fm).match(WORDS)[0]}»`);
   if (/\p{Extended_Pictographic}/u.test(src)) err.push('эмодзи');
+  const active = body.match(/<(?:script|iframe|object|embed|form)\b|<[a-z][^>]*\son[a-z]+\s*=|(?:\]\(|href\s*=\s*["']?)\s*javascript:/i);
+  // только подсказка: это может быть пример кода; останавливает выкладку проверка готового HTML (lib/markup.mjs)
+  if (active) warn.push(`похоже на исполняемую разметку: «${active[0].slice(0, 40)}» — вне примера кода выкладка остановится`);
 
   for (const u of [...src.matchAll(/https?:\/\/[^\s)"'<>\]]+/g)].map((m) => m[0])) {
     let host = '';

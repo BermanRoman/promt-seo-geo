@@ -64,6 +64,7 @@ const jsonld = [
     ],
   },
 ];
+import { PRINT_SCRIPT } from '../lib/scripts.mjs';
 ---
 <Base title={d.seoTitle ?? d.title} ogTitle={d.title} description={d.description} type="article" published={d.published}
       jsonld={jsonld} noindex={preview} image={ogImage}>
@@ -113,5 +114,5 @@ const jsonld = [
 
     <Cta goal="cta_explainer" />
   </article>
-  {d.faq.length > 0 && <script is:inline>addEventListener('beforeprint',function(){document.querySelectorAll('.faq details').forEach(function(d){d.open=true;});});</script>}
+  {d.faq.length > 0 && <script is:inline set:html={PRINT_SCRIPT} />}
 </Base>

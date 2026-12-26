@@ -28,9 +28,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { parse as parseYaml } from 'yaml';
 import { ws, loadSite } from '../../src/lib/workspace.mjs';
 import { splitParagraph } from '../../src/lib/sentences.mjs';
+import { readFm, isRejected, isMd } from './frontmatter.mjs';
 
 export const STAGES = ['edit', 'check', 'foreman', 'reader'];
 export const REGISTRY = () => ws('данные/acceptance.json');
@@ -42,23 +42,15 @@ export const sha256 = (data) => crypto.createHash('sha256').update(data).digest(
 // итоговые байты публикации: то, что publish.mjs запишет в explained/<slug>.md
 export const finalRaw = (raw) => raw.replace(/^draft:\s*true\s*$/m, 'draft: false');
 
-export function splitFm(raw) {
-  const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-  if (!m) return { data: null, body: raw };
-  let data;
-  try { data = parseYaml(m[1]) ?? {}; } catch (e) { return { data: null, body: raw.slice(m[0].length), error: e.message.split('\n')[0] }; }
-  return { data, body: raw.slice(m[0].length) };
-}
-
 // какой файл будет опубликован: обновление из _pending важнее опубликованной страницы и черновика (как в preview),
 // но снятое прорабом (rejected: true) пропускается. kind: pending | published | draft
 export function targetOf(slug) {
   for (const file of [path.join(PENDING(), `${slug}.md`), path.join(EXPLAINED(), `${slug}.md`)]) {
     if (!fs.existsSync(file)) continue;
     const raw = fs.readFileSync(file, 'utf8');
-    const data = splitFm(raw).data;
+    const data = readFm(raw).data;
     const pending = file.startsWith(PENDING());
-    if (pending && data?.rejected === true) continue;
+    if (pending && isRejected(data)) continue;
     return { slug, file, raw: finalRaw(raw), pending, kind: pending ? 'pending' : data?.draft === false ? 'published' : 'draft' };
   }
   return null;
@@ -81,7 +73,7 @@ export function writeRegistry(reg) {
 export function cardInfo(slug) {
   const p = cardPath(slug);
   if (!fs.existsSync(p)) return null;
-  const { data } = splitFm(fs.readFileSync(p, 'utf8'));
+  const { data } = readFm(fs.readFileSync(p, 'utf8'));
   const str = (v) => (typeof v === 'string' ? v.trim() : '');
   return { query: str(data?.query), page: str(data?.page), decision: str(data?.decision) };
 }
@@ -109,7 +101,7 @@ const countWords = (t) => t.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').split(/\s+/)
 // Блок «Ещё по теме» (заголовки соседних страниц) в пакет и его SHA-256 не входит: он зависит от других выпусков.
 export function buildPacket(slug, rawFinal) {
   const site = loadSite();
-  const { data: d, body, error } = splitFm(rawFinal);
+  const { data: d, body, error } = readFm(rawFinal);
   if (!d) throw new Error(`${slug}: невалидный frontmatter${error ? ` (${error})` : ''}`);
   const faq = Array.isArray(d.faq) ? d.faq : [];
   const isTopic = d.kind === 'topic';
@@ -117,7 +109,7 @@ export function buildPacket(slug, rawFinal) {
   const matTitle = (s) => {
     const p = ws('content/materials', `${s}.md`);
     if (!fs.existsSync(p)) return s;
-    return String(splitFm(fs.readFileSync(p, 'utf8')).data?.title ?? s);
+    return String(readFm(fs.readFileSync(p, 'utf8')).data?.title ?? s);
   };
   const minutes = Math.max(1, Math.round(countWords([body, d.short ?? '', ...faq.flatMap((f) => [f.q, f.a])].join(' ')) / 180));
   const out = [];
@@ -186,20 +178,28 @@ export function writePublished(obj) {
   fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n');
   fs.renameSync(tmp, PUBLISHED());
 }
+// все файлы разборов и тем (без _pending) с байтами и разбором шапки
+const explainedFiles = () => {
+  const dir = EXPLAINED();
+  return (fs.existsSync(dir) ? fs.readdirSync(dir).filter(isMd) : []).map((f) => {
+    const raw = fs.readFileSync(path.join(dir, f), 'utf8');
+    return { slug: f.replace(/\.md$/, ''), raw, ...readFm(raw) };
+  });
+};
 // опубликованные страницы (draft: false, не _pending) с их байтами
 export function publishedPages() {
-  const dir = EXPLAINED();
-  return (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.md')) : []).map((f) => {
-    const raw = fs.readFileSync(path.join(dir, f), 'utf8');
-    return { slug: f.replace(/\.md$/, ''), raw, data: splitFm(raw).data };
-  }).filter((x) => x.data?.draft === false);
+  return explainedFiles().filter((x) => x.data?.draft === false).map(({ slug, raw, data }) => ({ slug, raw, data }));
 }
-// каждая опубликованная страница: SHA-256 файла записан publish.mjs или есть в baseline
+// каждая опубликованная страница: SHA-256 файла записан publish.mjs или есть в baseline.
+// Файл, по которому нельзя сказать, опубликован ли он, — ошибка, а не пропуск.
 export function publishedErrors() {
   let pub, base;
   try { pub = readPublished(); base = readBaseline(); } catch (e) { return [e.message]; }
   const errors = [];
-  for (const { slug, raw } of publishedPages()) {
+  for (const { slug, raw, data, error } of explainedFiles()) {
+    if (!data) { errors.push(`${slug}: шапка файла (frontmatter) не читается${error ? ` (${error})` : ''} — исправить или убрать файл из content/explained/`); continue; }
+    if (data.draft !== undefined && typeof data.draft !== 'boolean') { errors.push(`${slug}: draft: «${data.draft}» — только true или false`); continue; }
+    if (data.draft !== false) continue;
     const sha = sha256(raw);
     if (pub[slug]?.sha256 === sha || base[slug] === sha) continue;
     errors.push(`опубликовано: ${slug}: файл не совпадает с записью publish.mjs (published.json) и baseline — правка в обход выпуска или страница без приёмки`);

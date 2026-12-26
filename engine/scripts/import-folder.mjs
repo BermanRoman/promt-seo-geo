@@ -10,12 +10,18 @@
 // Тексты короче MIN_WORDS слов (по умолчанию 250) не пишутся — они перечислены в отчёте.
 // Повторный запуск не плодит дубли: состояние в .deploy/imported.json (путь файла → slug и хеши),
 // изменившийся файл перезаписывается с полем updated, неизменённый пропускается; перенесённый файл узнаётся по содержимому.
+// При перезаписи поля, заданные в материале человеком (draft, seoTitle, keywords, своё description и др.), сохраняются;
+// Отметка «не публиковать» в исходнике (draft, черновик, private, published: false, status: draft) становится draft: true.
+// У уже импортированного материала решает он сам: снятый или поставленный человеком draft повторный импорт не меняет;
+// исключение — отметка, впервые появившаяся в исходнике, когда draft в материале не задан. Расхождения — в консоль.
 // Отчёт — данные/импорт-<дата>.md, сводка — в консоль. --dry-run показывает план и ничего не пишет.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { WS } from '../src/lib/workspace.mjs';
 import { splitParagraph } from '../src/lib/sentences.mjs';
+import { readFm } from './lib/frontmatter.mjs';
+import { keepHuman, isHidden, draftState } from './lib/import-keep.mjs';
 
 const USAGE = 'node scripts/import-folder.mjs <папка> [--recursive] [--dry-run]';
 const fail = (msg) => { console.error(msg); process.exit(1); };
@@ -131,6 +137,7 @@ function render(m) {
   if (m.updated) fm.push(`updated: ${m.updated}`);
   fm.push(`description: ${q(m.description)}`);
   if (m.source) fm.push(`source: ${q(m.source)}`);
+  if (m.draft) fm.push('draft: true');
   fm.push(`topics: [${m.topics.map(q).join(', ')}]`, '---');
   return `${fm.join('\n')}\n\n${m.body.trim()}\n`;
 }
@@ -139,7 +146,7 @@ const sha1 = (s) => crypto.createHash('sha1').update(s).digest('hex');
 // ---------- файл → материал ----------
 // простой frontmatter: строки «ключ: значение», значения в кавычках или без
 function splitFrontmatter(text) {
-  const m = text.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/);
+  const m = text.match(/^\s*---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/);
   if (!m) return { fm: {}, rest: text };
   const fm = {};
   for (const line of m[1].split('\n')) {
@@ -216,8 +223,11 @@ function toMaterial(file) {
   const known = normDate(fm.date ?? fm['дата']) || normDate(base.match(DATE_PREFIX)?.[1]);
   const date = known || localDay(stat.mtime);
   const src = fm.source || fm.url || '';
+  // «не публиковать» ищем и YAML-разбором, и построчно: в шапке исходника с ошибкой отметка не должна потеряться
+  const draft = [readFm(raw).data ?? {}, fm].some(isHidden);
   return {
     raw,
+    explicitDescription: !!fm.description,
     dateFromMtime: !known,
     mtime: localDay(stat.mtime),
     fmUpdated: normDate(fm.updated),
@@ -228,6 +238,7 @@ function toMaterial(file) {
       source: /^https?:\/\//i.test(src) ? src : '',
       topics: headingsOf(body),
       body,
+      draft,
     },
   };
 }
@@ -272,11 +283,12 @@ function allocSlug(base, key) {
 const rel = (f) => path.relative(SRC, f);
 const res = { added: [], updated: [], same: [], short: [], skipped: [] };
 const plan = [];
+const drafts = []; // { hidden, differs } по каждому материалу
 
 for (const file of files) {
   let parsed;
   try { parsed = toMaterial(file); } catch (e) { res.skipped.push({ file: rel(file), reason: `не читается: ${e.message}` }); continue; }
-  const { material, raw, mtime, fmUpdated, dateFromMtime } = parsed;
+  const { material, raw, mtime, fmUpdated, dateFromMtime, explicitDescription } = parsed;
   if (!hasWords(material.body)) { res.skipped.push({ file: rel(file), reason: 'пустой' }); continue; }
   const words = wordCount(paragraphs(material.body, true).join(' '));
   if (words < MIN_WORDS) {
@@ -301,11 +313,22 @@ for (const file of files) {
   const slug = prev?.slug ?? allocSlug(slugify(material.title) || `post-${srcHash.slice(0, 8)}`, key);
   const hash = sha1(render(material));
   const item = { title: material.title, slug, date: material.date, file: rel(file) };
-  if (prev?.hash === hash) { res.same.push(item); continue; }
+  const target = path.join(MATERIALS, `${slug}.md`);
+  if (prev?.hash === hash) {
+    prev.srcDraft ??= material.draft;
+    if (fs.existsSync(target)) drafts.push(draftState(fs.readFileSync(target, 'utf8'), material.draft));
+    res.same.push(item);
+    continue;
+  }
   if (prev) material.updated = [fmUpdated, mtime, TODAY].find((d) => d && d >= material.date);
+  const merged = keepHuman(target, render(material), prev, explicitDescription, material.draft);
+  if (merged.error) { res.skipped.push({ file: rel(file), reason: merged.error }); continue; }
+  const draft = draftState(merged.content, material.draft);
+  drafts.push(draft);
+  if (draft.hidden) item.hidden = true;
   (prev ? res.updated : res.added).push(item);
-  plan.push({ file: path.join(MATERIALS, `${slug}.md`), content: render(material) });
-  state.items[key] = { slug, hash, srcHash, date: material.date, source: file, importedAt: prev?.importedAt ?? TODAY, ...(prev ? { updatedAt: TODAY } : {}) };
+  plan.push({ file: target, content: merged.content });
+  state.items[key] = { slug, hash, srcHash, srcDraft: material.draft, description: material.description, date: material.date, source: file, importedAt: prev?.importedAt ?? TODAY, ...(prev ? { updatedAt: TODAY } : {}) };
 }
 
 // ---------- отчёт ----------
@@ -326,7 +349,7 @@ const report = [
   `- Пропущено прочих: ${res.skipped.length}`,
   ...(docx.length ? [`- Файлов Word, которые нужно сконвертировать: ${docx.length}`] : []),
 ];
-const list = (title, items) => (items.length ? ['', `## ${title}`, '', ...items.map((i) => `- ${i.title} → \`${i.slug}\` (${i.date}, ${i.file})`)] : []);
+const list = (title, items) => (items.length ? ['', `## ${title}`, '', ...items.map((i) => `- ${i.title} → \`${i.slug}\` (${i.date}, ${i.file})${i.hidden ? ' — скрыт: draft: true' : ''}`)] : []);
 report.push(...list('Импортировано', res.added), ...list('Обновлено', res.updated));
 if (res.short.length) {
   report.push('', `## Короткие тексты (меньше ${MIN_WORDS} слов, не импортированы)`, '',
@@ -341,6 +364,7 @@ if (docx.length) {
     ...docx.map((f) => `- ${rel(f)}`));
 }
 const reportText = `${report.join('\n')}\n`;
+const draftLine = `Скрыто на сайте (draft: true): ${drafts.filter((d) => d.hidden).length}; отметка «не публиковать» в исходнике и материале расходится: ${drafts.filter((d) => d.differs).length} (действует материал).`;
 
 // отчёт за день общий для обоих импортов: свой блок (заголовок + источник) заменяем, чужие оставляем
 function saveReport(text) {
@@ -354,6 +378,7 @@ function saveReport(text) {
 // ---------- запись ----------
 if (opts.dryRun) {
   console.log(reportText);
+  console.log(draftLine);
   console.log('Пробный запуск (--dry-run): файлы, состояние и отчёт не записаны.');
   process.exit(0);
 }
@@ -364,5 +389,6 @@ fs.writeFileSync(STATE, `${JSON.stringify(state, null, 2)}\n`);
 saveReport(reportText);
 console.log(`Импорт из папки: новых ${res.added.length}, обновлено ${res.updated.length}, без изменений ${res.same.length}, `
   + `коротких ${res.short.length}, пропущено ${res.skipped.length}${docx.length ? `, Word на конвертацию ${docx.length}` : ''}.`);
+console.log(draftLine);
 console.log(`Материалы: ${MATERIALS}`);
 console.log(`Отчёт: ${REPORT}`);

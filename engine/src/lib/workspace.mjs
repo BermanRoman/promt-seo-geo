@@ -50,11 +50,19 @@ export function loadSite() {
   return (cached = site);
 }
 
-// .env из workspace: ключ=значение, без кавычек; значения в лог не выводятся
+// Разбор .env — один на сборку, проверки и выкладку: BOM, CRLF, «export », пробелы вокруг «=», кавычки, хвостовой комментарий
+export function envEntries(text) {
+  return String(text).replace(/^\uFEFF/, '').split(/\r\n?|\n|\u2028|\u2029/).flatMap((line) => {
+    const m = line.match(/^\s*(?:export\s+)?([A-Za-z0-9_.-]+)\s*=\s*(.*?)\s*$/);
+    if (!m) return [];
+    const quoted = m[2].match(/^(["'])(.*?)\1/);
+    return [[m[1], quoted ? quoted[2] : m[2].replace(/^["']/, '').replace(/(^|\s+)#.*$/, '')]];
+  });
+}
+// .env из workspace; значения в лог не выводятся
 export function readEnv() {
   const p = ws('.env');
-  return Object.fromEntries((fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '')
-    .split('\n').filter((l) => /^\w+=/.test(l)).map((l) => [l.split('=')[0], l.slice(l.indexOf('=') + 1).trim()]));
+  return Object.fromEntries(fs.existsSync(p) ? envEntries(fs.readFileSync(p, 'utf8')) : []);
 }
 
 // дата по Москве (или часовому поясу из TZ_REPORTS): сутки в отчётах поисковиков — местные

@@ -6,15 +6,20 @@
 //   frontmatter title, date, updated (если пост правили), description, source, topics; ниже — текст в Markdown.
 // Служебные сообщения, репосты, пустые посты и посты из одной ссылки или медиа пропускаются.
 // Посты короче MIN_WORDS слов (по умолчанию 250) не пишутся — они перечислены в отчёте.
-// Фото поста копируются в public/materials/<slug>/ и ставятся в начало текста (если есть в экспорте).
+// Фото поста копируются в public/materials/<slug>/ под именами photo-<id>-<n> и ставятся в начало текста (если есть в экспорте).
 // Повторный запуск не плодит дубли: состояние в .deploy/imported.json (ключ поста → slug и хеш),
 // изменившийся пост перезаписывается с полем updated, неизменённый пропускается.
+// При перезаписи поля, заданные в материале человеком (draft, seoTitle, keywords, своё description и др.), сохраняются.
+// HTML из текста поста разметкой не становится: на сайте он виден как обычный текст.
 // Отчёт — данные/импорт-<дата>.md, сводка — в консоль. --dry-run показывает план и ничего не пишет.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { WS } from '../src/lib/workspace.mjs';
 import { splitParagraph } from '../src/lib/sentences.mjs';
+import { readFm } from './lib/frontmatter.mjs';
+import { keepHuman, draftState } from './lib/import-keep.mjs';
+import { POST_ENTITIES as BACK } from '../src/lib/text.mjs';
 
 const USAGE = 'node scripts/import-telegram.mjs <папка экспорта или result.json> [--channel имя_канала] [--dry-run]';
 const fail = (msg) => { console.error(msg); process.exit(1); };
@@ -82,6 +87,14 @@ function slugify(title) {
   return (i > 0 ? head.slice(0, i) : s.slice(0, 60)).replace(/-+$/, '');
 }
 
+// знаки из текста поста, которые иначе станут HTML или разорвут код
+const ENTITY = { '<': '&lt;', '`': '&#96;', '\\': '&#92;' };
+const escapeText = (s) => s.replace(/[<`\\]/g, (c) => ENTITY[c]);
+// вне кода: ссылка, набранная в тексте, работает только на http(s), mailto и свой сайт; «~~~» не открывает блок кода
+const defuse = (md) => md.split(/(`[^`]*`)/).map((x, i) => (i % 2 ? x
+  : x.replace(/\](\(|:)(?!\s*(?:https?:|mailto:|\/|#))/g, (_, c) => (c === '(' ? ']&#40;' : ']&#58;')))).join('')
+  .replace(/^(\s*(?:(?:[-*+]|\d+[.)])\s+)?)~(?=~~)/, '$1&#126;');
+
 // строка Markdown → простой текст (для заголовка, описания и подсчёта слов)
 const inlinePlain = (l) => l
   .replace(/^#{1,6}\s+/, '').replace(/^(?:>\s?)+/, '').replace(LIST_RE, '')
@@ -89,6 +102,7 @@ const inlinePlain = (l) => l
   .replace(/<[^>]+>/g, '').replace(URL_RE, '')
   .replace(/\*\*|__|~~|`/g, '')
   .replace(/(^|[\s(«"])[_*]([^_*\n]+)[_*](?=$|[\s).,!?:;»"])/g, '$1$2')
+  .replace(/&(?:lt|#96|#92|#40|#58|#126);/g, (e) => BACK[e])
   .replace(/\s{2,}/g, ' ').trim();
 
 // абзацы Markdown как простой текст; код не берём, заголовки — по запросу
@@ -157,16 +171,20 @@ function wrap(part, mark, close = mark) {
   return mid ? `${lead}${mark}${mid}${close}${trail}` : part;
 }
 
-function inline(e, part) {
+// знаки, которые в адресе ссылки ломают разметку, — кодами
+const encodeHref = (href) => href.replace(/[\s<>()`\\]/g, (c) => (c === '(' ? '%28' : c === ')' ? '%29' : encodeURIComponent(c)));
+
+function inline(e, text) {
+  if (e.type === 'code' && !text.includes('`')) return wrap(text, '`');
+  const part = escapeText(text);
   switch (e.type) {
     case 'bold': return wrap(part, '**');
     case 'italic': return wrap(part, '_');
     case 'strikethrough': return wrap(part, '~~');
-    case 'code': return wrap(part, '`');
     case 'text_link': {
       const href = String(e.href ?? '');
       if (!/^(https?:|mailto:)/i.test(href)) return part; // tg:// и прочее на сайте не откроется
-      return wrap(part.replace(/[[\]]/g, '\\$&'), '[', `](${href.replace(/ /g, '%20').replace(/\)/g, '%29')})`);
+      return wrap(part.replace(/[[\]]/g, '\\$&'), '[', `](${encodeHref(href)})`);
     }
     default: return part; // plain, link, email, mention, hashtag, spoiler, underline, custom_emoji…
   }
@@ -177,13 +195,16 @@ function toLines(entities) {
   const lines = [];
   const fresh = () => ({ kind: 'text', md: '', plain: '', chars: 0, bold: 0 });
   let cur = fresh();
-  const push = () => { lines.push(cur); cur = fresh(); };
+  const push = () => { cur.md = defuse(cur.md); lines.push(cur); cur = fresh(); };
   for (const e of entities) {
     const text = clean(e.text);
     if (!text) continue;
     if (e.type === 'pre') {
       if (cur.md.trim()) push(); else cur = fresh();
-      lines.push({ kind: 'code', md: `\`\`\`${e.language || ''}\n${text.replace(/\n+$/, '')}\n\`\`\``, plain: '', chars: 0, bold: 0 });
+      // забор длиннее любого ряда кавычек внутри, язык — только буквы: иначе текст выходит из блока кода
+      const fence = '`'.repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map((r) => r.length + 1)));
+      const lang = String(e.language || '').replace(/[^A-Za-z0-9+#-]/g, '');
+      lines.push({ kind: 'code', md: `${fence}${lang}\n${text.replace(/\n+$/, '')}\n${fence}`, plain: '', chars: 0, bold: 0 });
       continue;
     }
     const quote = /blockquote/.test(e.type);
@@ -293,13 +314,17 @@ for (const m of data.messages) {
 const photoOf = (m) => {
   if (typeof m.photo !== 'string' || m.photo.startsWith('(')) return null; // «(File not included…)»
   const abs = path.resolve(exportDir, m.photo);
-  return abs.startsWith(exportDir + path.sep) && fs.existsSync(abs) ? abs : null;
+  if (!abs.startsWith(exportDir + path.sep) || !fs.existsSync(abs)) return null;
+  // ссылка из выгрузки на чужой файл не копируется на сайт: настоящий файл — внутри выгрузки и картинка
+  const real = fs.realpathSync(abs);
+  return real.startsWith(fs.realpathSync(exportDir) + path.sep) && /\.(jpe?g|png|gif|webp)$/i.test(real) && fs.statSync(real).isFile() ? abs : null;
 };
 const textOf = (m) => entitiesOf(m).map((e) => clean(e.text)).join('');
 const preview = (s) => { const t = noEmoji(s.replace(/\s+/g, ' ')); return t.length > 80 ? `${t.slice(0, 80)}…` : t; };
 
 const res = { added: [], updated: [], same: [], short: [], skipped: [], album: 0 };
 const plan = []; // что записать: [путь, содержимое] и фото
+const drafts = []; // { hidden, differs } по каждому материалу
 
 for (const g of groups) {
   const withText = g.filter((m) => m.type === 'message' && hasWords(textOf(m)));
@@ -325,24 +350,39 @@ for (const g of groups) {
 
     const prev = state.items[key];
     const slug = prev?.slug ?? allocSlug(slugify(picked.title) || `post-${m.id}`, key);
-    const images = photos.map((p) => `![](/materials/${slug}/${path.basename(p)})`);
+    // свои имена файлов: имя из выгрузки в разметку не попадает
+    const names = photos.map((p, n) => `photo-${String(m.id).replace(/[^0-9A-Za-z-]/g, '')}-${n + 1}${path.extname(fs.realpathSync(p)).toLowerCase()}`);
+    const imagesOf = (list) => list.map((name) => `![](/materials/${slug}/${name})`);
     const material = {
       title: picked.title,
       date,
       description: makeDescription(body),
       source: opts.channel ? `https://t.me/${opts.channel}/${m.id}` : '',
       topics: headingsOf(body),
-      body: [...images, body].join('\n\n'),
+      body: [...imagesOf(names), body].join('\n\n'),
     };
     const hash = sha1(render(material));
     const edited = m.edited ? String(m.edited).slice(0, 10) : '';
     const item = { title: material.title, slug, date };
-    if (prev?.hash === hash) { res.same.push(item); continue; }
+    const target = path.join(MATERIALS, `${slug}.md`);
+    // пост, импортированный с прежними (безопасными) именами фото, изменённым не считается
+    const before = photos.map((p) => path.basename(p));
+    if (prev && (prev.hash === hash || (before.every((x) => /^[\w@.-]+$/.test(x))
+      && prev.hash === sha1(render({ ...material, body: [...imagesOf(before), body].join('\n\n') }))))) {
+      if (fs.existsSync(target)) drafts.push(draftState(fs.readFileSync(target, 'utf8')));
+      res.same.push(item);
+      continue;
+    }
     if (prev) material.updated = edited || TODAY;
     else if (edited && edited !== date) material.updated = edited;
+    const merged = keepHuman(target, render(material), prev);
+    if (merged.error) { skip(merged.error); continue; }
+    const draft = draftState(merged.content);
+    drafts.push(draft);
+    if (draft.hidden) item.hidden = true;
     (prev ? res.updated : res.added).push(item);
-    plan.push({ file: path.join(MATERIALS, `${slug}.md`), content: render(material), photos, slug });
-    state.items[key] = { slug, hash, source: material.source || jsonPath, importedAt: prev?.importedAt ?? TODAY, ...(prev ? { updatedAt: TODAY } : {}) };
+    plan.push({ file: target, content: merged.content, photos: photos.map((src, n) => [src, names[n]]), slug });
+    state.items[key] = { slug, hash, description: material.description, source: material.source || jsonPath, importedAt: prev?.importedAt ?? TODAY, ...(prev ? { updatedAt: TODAY } : {}) };
   }
 }
 
@@ -365,7 +405,7 @@ const report = [
   `- Пропущено прочих: ${res.skipped.length}${res.skipped.length ? ` (${Object.entries(byReason).map(([r, n]) => `${r} — ${n}`).join(', ')})` : ''}`,
   ...(res.album ? [`- Фото альбомов, приложенные к постам: ${res.album}`] : []),
 ];
-const list = (title, items) => (items.length ? ['', `## ${title}`, '', ...items.map((i) => `- ${i.title} → \`${i.slug}\` (${i.date})`)] : []);
+const list = (title, items) => (items.length ? ['', `## ${title}`, '', ...items.map((i) => `- ${i.title} → \`${i.slug}\` (${i.date})${i.hidden ? ' — скрыт: draft: true' : ''}`)] : []);
 report.push(...list('Импортировано', res.added), ...list('Обновлено', res.updated));
 if (res.short.length) {
   report.push('', `## Короткие посты (меньше ${MIN_WORDS} слов, не импортированы)`, '',
@@ -382,6 +422,7 @@ if (res.skipped.length) {
   }
 }
 const reportText = `${report.join('\n')}\n`;
+const draftLine = `Скрыто на сайте (draft: true): ${drafts.filter((d) => d.hidden).length}; отметка «не публиковать» в исходнике и материале расходится: ${drafts.filter((d) => d.differs).length} (действует материал).`;
 
 // отчёт за день общий для обоих импортов: свой блок (заголовок + источник) заменяем, чужие оставляем
 function saveReport(text) {
@@ -395,6 +436,7 @@ function saveReport(text) {
 // ---------- запись ----------
 if (opts.dryRun) {
   console.log(reportText);
+  console.log(draftLine);
   console.log('Пробный запуск (--dry-run): файлы, фото, состояние и отчёт не записаны.');
   process.exit(0);
 }
@@ -404,8 +446,8 @@ for (const p of plan) {
   if (p.photos.length) {
     const dir = path.join(PUBLIC, p.slug);
     fs.mkdirSync(dir, { recursive: true });
-    for (const src of p.photos) {
-      const dst = path.join(dir, path.basename(src));
+    for (const [src, name] of p.photos) {
+      const dst = path.join(dir, name);
       if (!fs.existsSync(dst) || fs.statSync(dst).size !== fs.statSync(src).size) fs.copyFileSync(src, dst);
     }
   }
@@ -415,5 +457,6 @@ fs.writeFileSync(STATE, `${JSON.stringify(state, null, 2)}\n`);
 saveReport(reportText);
 console.log(`Импорт из Telegram: новых ${res.added.length}, обновлено ${res.updated.length}, без изменений ${res.same.length}, `
   + `коротких ${res.short.length}, пропущено ${res.skipped.length}.`);
+console.log(draftLine);
 console.log(`Материалы: ${MATERIALS}`);
 console.log(`Отчёт: ${REPORT}`);

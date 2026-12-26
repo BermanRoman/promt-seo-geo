@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { WS, ws, readEnv, loadSite } from '../src/lib/workspace.mjs';
+import { deployDirProblem } from './lib/predeploy.mjs';
+import { isMd } from './lib/frontmatter.mjs';
 
 const ok = (b) => (b ? '✓' : '✗');
 const line = (b, t, hint = '') => console.log(`${ok(b)} ${t}${!b && hint ? ` — ${hint}` : ''}`);
@@ -31,12 +33,16 @@ line(fs.existsSync(ws('brief.md')), 'бриф', 'навык onboarding');
 line(fs.existsSync(ws('voice.md')), 'голос автора', 'навык voice');
 line(fs.existsSync(ws('author.md')), 'страница автора', 'навык onboarding');
 line(fs.existsSync(ws('design/theme.css')), 'своя дизайн-система', 'навык design (до неё — нейтральная тема)');
-const mats = fs.existsSync(ws('content/materials')) ? fs.readdirSync(ws('content/materials')).filter((f) => f.endsWith('.md')).length : 0;
+const mats = fs.existsSync(ws('content/materials')) ? fs.readdirSync(ws('content/materials')).filter(isMd).length : 0;
 line(mats > 0, `материалов: ${mats}`, 'навык import');
 
 const env = readEnv();
 const has = (k) => Boolean(env[k]);
 line(has('DEPLOY_HOST') && has('DEPLOY_DIR'), 'куда заливать (DEPLOY_HOST, DEPLOY_DIR)', 'навык infrastructure');
+if (site && has('DEPLOY_DIR')) {
+  const problem = deployDirProblem(env.DEPLOY_DIR, site.host, env.DEPLOY_DIR_CONFIRM);
+  line(!problem, 'папка на сервере годится для выкладки', problem);
+}
 if (has('DEPLOY_HOST')) {
   let sshOk = false;
   try { execFileSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', env.DEPLOY_HOST, 'echo ok'], { stdio: 'pipe', timeout: 20000 }); sshOk = true; } catch {}

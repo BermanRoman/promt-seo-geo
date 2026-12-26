@@ -11,7 +11,7 @@ import sharp from 'sharp';
 import { loadSite, ws, ENGINE } from '../src/lib/workspace.mjs';
 import { glue } from '../src/lib/text.mjs';
 import { ogFile } from '../src/lib/og.mjs';
-import { fmOf, val } from './lib/frontmatter.mjs';
+import { readFm, isMd } from './lib/frontmatter.mjs';
 
 const site = loadSite();
 const OUT = ws('public/og');
@@ -58,16 +58,16 @@ const ensure = async (file, title, caption) => {
 };
 
 await ensure(ogFile.default(site.ogVersion), site.name, site.author.name);
-const mdIn = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.md')).map((f) => path.join(dir, f)) : []);
+const mdIn = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter(isMd).map((f) => path.join(dir, f)) : []);
 for (const p of mdIn(ws('content/materials'))) {
-  const title = String(val(fmOf(fs.readFileSync(p, 'utf8')), 'title') ?? '');
+  const title = String(readFm(fs.readFileSync(p, 'utf8')).data?.title ?? '');
   if (title) await ensure(ogFile.material(path.basename(p, '.md'), title, site.ogVersion), title, site.author.name);
 }
 for (const p of [...mdIn(ws('content/explained')), ...mdIn(ws('content/explained/_pending'))]) {
-  const fm = fmOf(fs.readFileSync(p, 'utf8'));
-  const title = String(val(fm, 'title') ?? '');
+  const data = readFm(fs.readFileSync(p, 'utf8')).data;
+  const title = String(data?.title ?? '');
   if (!title) continue;
-  await ensure(ogFile.explained(path.basename(p, '.md'), title, site.ogVersion), title, `${site.author.name} · ${val(fm, 'kind') === 'topic' ? 'тема' : 'разбор'}`);
+  await ensure(ogFile.explained(path.basename(p, '.md'), title, site.ogVersion), title, `${site.author.name} · ${data.kind === 'topic' ? 'тема' : 'разбор'}`);
 }
 let gone = 0;
 for (const f of fs.readdirSync(OUT)) if (f.endsWith('.jpg') && !keep.has(f) && !f.startsWith('author')) { fs.unlinkSync(path.join(OUT, f)); gone++; }
