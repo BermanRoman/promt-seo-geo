@@ -3,7 +3,7 @@
     {
       "name": "promt-copywriting",
       "url": "https://github.com/BermanRoman/promt-copywriting.git",
-      "revision": "bb091b6003f836106d09ed2bd5e91a8fb5d961dd",
+      "revision": "13f9cb1fa8adf0e11b6bc61ac0ab3e9c8b5061ee",
       "files": ["prompt-copywriter.md", "methodology-copywriting.md", "workflow.md", "roles/editorial.md"],
       "purpose": "Канон копирайтинга для голоса автора и вычитки (roles/copy-editor.md); голос конкретного автора — в workspace/voice.md, не в этой зависимости."
     }
