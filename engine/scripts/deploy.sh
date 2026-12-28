@@ -33,6 +33,9 @@ if [ -z "$KEEP_DIR" ] && [ -f "$WS/collector/sites.json" ]; then
   case "$DASH" in */?*) case "/$DIR/" in */"${DASH%%/*}"/*) KEEP_DIR="${DASH#*/}";; esac;; esac
 fi
 case "$KEEP_DIR" in "") ;; /*|*/|*..*|*[!A-Za-z0-9._/-]*) echo "неверный DEPLOY_KEEP или dashboard: $KEEP_DIR"; exit 1;; *) KEEP=(--exclude="/$KEEP_DIR/");; esac
+# служебные файлы macOS в сборке не нужны и показывают список файлов папки; убираем из dist/, а не исключаем:
+# исключение при --delete оставило бы на сервере уже залитые
+find dist -name .DS_Store -type f -delete
 rsync -rlpz --delete --checksum --exclude=".well-known/" ${KEEP[@]+"${KEEP[@]}"} --exclude="google*.html" --exclude="yandex_*.html" dist/ "$HOST:$DIR/"
 echo "залито в $HOST:$DIR"
 mkdir -p "$WS/.deploy" && date '+%Y-%m-%d %H:%M' > "$WS/.deploy/deployed"
