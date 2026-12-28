@@ -61,7 +61,8 @@ function readJson(string $file, mixed $default = null): mixed
 // запись через временный файл: оборванный прогон не оставляет половину JSON
 function writeJson(string $file, mixed $value): void
 {
-    writeFileAtomic($file, json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT) . "\n");
+    // битые байты в строке (parse_url портит кириллицу в адресе) заменяются знаком подстановки; любая другая ошибка — исключение, а не пустой файл
+    writeFileAtomic($file, json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR) . "\n");
 }
 
 function writeFileAtomic(string $file, string $body, int $mode = 0600): void

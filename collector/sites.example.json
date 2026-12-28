@@ -5,7 +5,6 @@
   "bingNightly": 360,
   "bingPause": 2,
   "recheckDays": 7,
-  "longQueryWords": 6,
   "timezone": "Europe/Moscow",
   "timezoneLabel": "МСК",
   "logsDir": "logs",
