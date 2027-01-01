@@ -31,6 +31,8 @@ echo "198.51.100.7 - - [$D1:10:05:00 +0300] \"GET / HTTP/1.1\" 200 5120 \"-\" \"
 printf 'DASHBOARD_PASSWORD=proverka-sborshchika-2026\n' > "$T/ws/.env"
 WORKSPACE="$T/ws" node tools/make-dashboard-key.mjs >/dev/null
 export COLLECTOR_CONFIG="$T/sites.json" COLLECTOR_DATA="$T/data" COLLECTOR_LOGS="$T/logs" COLLECTOR_WWW="$T/www" COLLECTOR_ENV="$T/none" COLLECTOR_GSC_KEY="$T/none.json" COLLECTOR_DASH_KEY="$T/ws/.secrets/collector-dashboard.json" COLLECTOR_DASH_OUT="$T/out/index.html" COLLECTOR_FEED="$T/web/feed"
+# без сети: списки адресов роботов — только подложенные
+export COLLECTOR_RANGES="$T/no-ranges" COLLECTOR_RANGES_OFFLINE=1
 mkdir -p "$T/data/$H/google"
 # запросы со страницами: в сводку и на дашборд не идут, их читает tools/page-queries.mjs
 cat > "$T/data/$H/google/page-queries.json" <<J
@@ -45,7 +47,7 @@ test -s "$T/data/summary.json" || fail "нет summary.json"
 grep -rq "GPTBot" "$T/data" || fail "робот нейросети не учтён"
 if grep -q "Длинные запросы\|как выбрать сервис\|приём платежей\|редкий запрос\|можно ли принимать" "$S" "$T/data/summary.json"; then fail "запросы попали в сводку: им там не место"; fi
 # дашборд зашифрован, поэтому открытый текст страницы берём у той же функции, что его собирает
-PLAIN="$(php -r 'foreach (["util","security","logs","google","yandex","bing","insights","summary","dashboard"] as $m) require "lib/$m.php"; boot(getcwd()); echo dashboardContent(readJson(Ctx::$data . "/summary.json"));')"
+PLAIN="$(php -r 'foreach (["util","security","ranges","logs","google","yandex","bing","insights","summary","dashboard"] as $m) require "lib/$m.php"; boot(getcwd()); echo dashboardContent(readJson(Ctx::$data . "/summary.json"));')"
 echo "$PLAIN" | grep -q "<h2>Сайты</h2>" || fail "открытый текст дашборда не собран"
 if echo "$PLAIN" | grep -q "Длинные запросы\|как выбрать сервис\|приём платежей"; then fail "запросы попали на дашборд: им там не место"; fi
 Q="$(node tools/page-queries.mjs --data "$T/data")"
@@ -108,4 +110,7 @@ echo '{oops' > "$T/data/health.json"
 php collect.php summary >/dev/null || fail "битый health.json остановил сбор"
 ls "$T/data/"health.json.bad-* >/dev/null 2>&1 || fail "битый health.json не отложен"
 php -r 'exit(is_array(json_decode(file_get_contents($argv[1]), true)) ? 0 : 1);' "$T/data/health.json" || fail "health.json не начат заново"
-echo "✓ сборщик: журнал разобран, сводка и зашифрованный дашборд собраны, запросы разложены по страницам, личных данных в выводе нет; выгрузка для панели отдаётся только по токену, битые файлы сбор не роняют"
+# сверка роботов по адресам: вердикты, доверие к журналу, пересчёт дней, испорченные данные
+php tests/ranges.php
+
+echo "✓ сборщик: журнал разобран, сводка и зашифрованный дашборд собраны, запросы разложены по страницам, личных данных в выводе нет; выгрузка для панели отдаётся только по токену, битые файлы сбор не роняют, роботы сверяются по адресам"

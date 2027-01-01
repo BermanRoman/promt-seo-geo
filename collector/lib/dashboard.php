@@ -106,6 +106,13 @@ function dashCard(string $host, array $s): string
             : dashBar('Bing', (int) $b['inIndex'], $s['urls'] ?: null, "{$b['inIndex']} в индексе", $crawl);
     }
 
+    // под чужой подписью — все роботы сайта, не только нейросети
+    $fake = (int) array_sum(array_column($s['logs']['verify'] ?? [], 'fake'));
+    if (!empty($s['logs']['verify'])) $o .= '<p class="line">Запросов под чужой подписью робота за неделю: <b>' . $fake . '</b>'
+        . (!empty($s['logs']['unverifiedDays']) ? ' <span class="note">(часть дней без сверки)</span>' : '') . '</p>';
+
+    if (!empty($s['logs']['distrust'])) $o .= '<div class="att mid"><p class="tt">Адресам журнала доверять нельзя</p><p>Ни один робот не пришёл с адреса из списков владельцев (прокси или CDN?). Роботы посчитаны по подписи.</p></div>';
+
     $o .= dashChart([
         ['name' => 'Посещения', 'series' => TRAFFIC_SERIES, 'data' => seriesTraffic([$host])],
         ['name' => 'Индексация', 'series' => INDEX_SERIES, 'data' => seriesIndex($host)],
@@ -136,17 +143,28 @@ function yandexWords(string $what): string
 
 function dashAiTable(array $sites): string
 {
-    $tot = [];
-    foreach ($sites as $s) foreach ($s['logs']['ai'] as $who => $v) foreach ($v as $type => $n) $tot[$who][$type] = ($tot[$who][$type] ?? 0) + $n;
+    $tot = []; $checked = []; $old = false;
+    foreach ($sites as $s) {
+        foreach ($s['logs']['ai'] as $who => $v) foreach ($v as $type => $n) $tot[$who][$type] = ($tot[$who][$type] ?? 0) + $n;
+        if (!empty($s['logs']['unverifiedDays'])) $old = true;
+        foreach ($s['logs']['verify'] ?? [] as $sig => $v) foreach (AGENTS as [$name, $who]) {
+            if ($name !== $sig) continue;
+            $who = ['OpenAI' => 'ChatGPT', 'Anthropic' => 'Claude'][$who] ?? $who;
+            foreach (['ok', 'none'] as $k) $checked[$who][$k] = ($checked[$who][$k] ?? 0) + (int) $v[$k];
+        }
+    }
     if (!$tot) return '<p>За неделю нейросети на сайты не заходили.</p>';
     uasort($tot, fn($a, $b) => [($b['user'] ?? 0) + ($b['click'] ?? 0), array_sum($b)] <=> [($a['user'] ?? 0) + ($a['click'] ?? 0), array_sum($a)]);
-    $o = '<div class="scroll"><table><tr><th>Нейросеть</th><th class="num">Открывала по просьбе людей</th><th class="num">Люди перешли из ответа</th><th class="num">Обходила для своего поиска</th><th class="num">Собирала для обучения</th></tr>';
+    $o = '<div class="scroll"><table><tr><th>Нейросеть</th><th class="num">Открывала по просьбе людей</th><th class="num">Люди перешли из ответа</th><th class="num">Обходила для своего поиска</th><th class="num">Собирала для обучения</th><th>Сверка адресов, все запросы</th></tr>';
     foreach ($tot as $who => $v) {
         $o .= '<tr><td>' . h($who) . '</td>';
         foreach (['user', 'click', 'search', 'train'] as $t) $o .= '<td class="num">' . ($v[$t] ?? 0 ?: '<span class="zero">0</span>') . '</td>';
-        $o .= '</tr>';
+        $c = $checked[$who] ?? [];
+        $mark = array_filter([!empty($c['ok']) ? "подтверждено {$c['ok']}" : '', !empty($c['none']) ? "по подписи {$c['none']}" : '']);
+        // только переходы людей: сверять нечего
+        $o .= '<td class="note">' . h($mark ? implode(', ', $mark) : (array_diff_key($v, ['click' => 0]) ? 'по подписи' : '—')) . '</td></tr>';
     }
-    return $o . '</table></div>';
+    return $o . '</table></div>' . ($old ? '<p class="note">Часть дней без сверки: они посчитаны по подписи.</p>' : '');
 }
 
 // что искал сканер — словами, а не адресами (дословные адреса — только в файлах дня logs/*.json и в summary.json)

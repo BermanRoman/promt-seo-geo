@@ -48,6 +48,7 @@ function boot(string $home): void
     foreach ($opts as $s => $o) {
         if (!is_array($o) || !in_array($s, $sites, true)) throw new RuntimeException('siteOptions в sites.json: запись «' . preg_replace('/[^a-z0-9.-]/', '?', mb_substr((string) $s, 0, 60)) . '» — не объект или такого сайта нет в sites');
     }
+    if (isset(Ctx::$config['extraRanges'])) checkExtraRanges(Ctx::$config['extraRanges']);
     // папки журналов и сайтов у хостингов разные: logsDir и wwwDir в sites.json — от домашней папки или полным путём
     $dir = fn(string $key, string $default) => ($v = (string) (Ctx::$config[$key] ?? $default)) !== '' && $v[0] === '/' ? $v : "$userHome/$v";
     Ctx::$logs = getenv('COLLECTOR_LOGS') ?: $dir('logsDir', 'logs');

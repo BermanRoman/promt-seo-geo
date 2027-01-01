@@ -102,7 +102,8 @@ function securityWeek(string $host, array $all): array
                 $s = $j['security'];
                 $out['days']++;
                 $out['probes'] += $s['probes'];
-                foreach (['paths', 'fake'] as $k) foreach ($s[$k] as $x => $n) $out[$k][$x] = ($out[$k][$x] ?? 0) + $n;
+                // имя робота из файла дня идёт в summary.txt — только из таблицы
+                foreach (['paths' => $s['paths'], 'fake' => array_intersect_key($s['fake'], agentNames())] as $k => $by) foreach ($by as $x => $n) $out[$k][$x] = ($out[$k][$x] ?? 0) + $n;
                 $open($d, $j);
             }
         }

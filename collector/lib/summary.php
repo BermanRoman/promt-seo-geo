@@ -4,14 +4,67 @@ declare(strict_types=1);
 
 const TYPE_NAMES = ['index' => 'поисковики', 'search' => 'ИИ-поиск', 'user' => 'ИИ по запросу человека', 'train' => 'обучение ИИ', 'misc' => 'прочие', 'click' => 'переходы из ИИ'];
 
-function logWindow(string $host, int $days): array
+function logWindow(string $host, int $days, int &$bad = 0): array
 {
     $out = [];
     for ($i = $days; $i >= 1; $i--) {
         $d = daysAgo($i);
         $j = readJson(Ctx::$data . "/$host/logs/$d.json");
-        if ($j) $out[$d] = $j;
+        if (validDay($j)) $out[$d] = $j;
+        elseif ($j !== null) $bad++;   // мусор вместо дня в окно не идёт
     }
+    return $out;
+}
+
+// подпись робота нейросети (ИИ-поиск, чтение по просьбе человека, обучение)
+function aiAgent(string $sig): bool
+{
+    foreach (AGENTS as $a) if ($a[0] === $sig) return in_array($a[2], ['user', 'search', 'train'], true);
+    return false;
+}
+
+const SERVICE_GROUPS = ['/llms.txt' => '/llms.txt', '/llms-full.txt' => '/llms-full.txt', '/robots.txt' => 'robots.txt',
+    '/sitemap.xml' => 'карты сайта', '/sitemap-index.xml' => 'карты сайта', '/sitemap-0.xml' => 'карты сайта'];
+
+// сверка адресов за окно: по подписям, дни без сверки (собраны прежней версией) и служебные файлы у роботов нейросетей
+function verifyWindow(array $win): array
+{
+    $by = []; $old = 0; $files = []; $distrust = false;
+    foreach (SERVICE_GROUPS as $name) $files[$name] = ['n' => 0, 'miss' => 0];
+    foreach ($win as $day) {
+        $verify = savedVerify($day);
+        if ($verify === null) $old++;
+        elseif (!savedCond($day)['trust']) $distrust = true;
+        foreach ($verify ?? [] as $sig => $v) foreach ($v as $k => $n) $by[$sig][$k] = ($by[$sig][$k] ?? 0) + $n;
+        foreach (['files' => 'n', 'filesMiss' => 'miss'] as $block => $field) foreach (savedFiles($day, $block) as $path => $bots) {
+            foreach ($bots as $sig => $n) if (aiAgent($sig)) $files[SERVICE_GROUPS[$path]][$field] += $n;
+        }
+    }
+    ksort($by);
+    return ['verify' => $by, 'unverifiedDays' => $old, 'service' => $files, 'distrust' => $distrust];
+}
+
+// «12 (ChatGPT-User — 8, GPTBot — 4)»
+function botCounts(array $by, string $verdict): string
+{
+    $list = array_filter(array_map(fn($v) => $v[$verdict], $by));
+    arsort($list);
+    return array_sum($list) . ($list ? ' (' . implode(', ', array_map(fn($k, $n) => "$k — $n", array_keys($list), $list)) . ')' : '');
+}
+
+// строки summary.txt о роботах нейросетей одного сайта
+function verifyLines(string $host, array $logs): array
+{
+    $by = $logs['verify'] ?? [];
+    $ai = array_filter($by, fn($k) => aiAgent((string) $k), ARRAY_FILTER_USE_KEY);
+    $other = array_sum(array_column(array_diff_key($by, $ai), 'fake'));
+    $out = ["  $host: подтверждено по адресу " . array_sum(array_column($ai, 'ok')) . '; под чужой подписью ' . botCounts($ai, 'fake')
+        . '; по подписи, без сверки ' . botCounts($ai, 'none') . ($other ? "; под чужой подписью поисковых роботов $other" : '')
+        . (!empty($logs['unverifiedDays']) ? "; часть дней без сверки: {$logs['unverifiedDays']}" : '')];
+    if (!empty($logs['distrust'])) $out[] = '    ВНИМАНИЕ: адресам журнала этого сайта доверять нельзя (ни одного подтверждённого адреса) — роботы посчитаны по подписи';
+    if (!empty($logs['badDays'])) $out[] = "    негодных файлов дней пропущено: {$logs['badDays']}";
+    if (!empty($logs['service'])) $out[] = '    служебные файлы у роботов нейросетей: ' . implode(', ', array_map(
+        fn($k, $v) => "$k — {$v['n']}" . ($v['miss'] ? " (ответ 404: {$v['miss']})" : ''), array_keys($logs['service']), $logs['service']));
     return $out;
 }
 
@@ -73,7 +126,8 @@ function siteSummary(string $host): array
     }
 
     $hasLogs = (bool) siteOpt($host, 'logs', true);
-    $win = $hasLogs ? logWindow($host, 7) : [];
+    $badDays = 0;
+    $win = $hasLogs ? logWindow($host, 7, $badDays) : [];
     $types = []; $bots = [];
     foreach ($win as $day) {
         foreach ($day['rows'] as $r) {
@@ -86,7 +140,7 @@ function siteSummary(string $host): array
     $all = $hasLogs ? logDays($host) : [];
     [$ai, $aiPages] = aiWeek($all);
     $s['logs'] = ['history' => count($all), 'lastSeen' => lastSeen($all), 'ai' => $ai, 'aiPages' => $aiPages, 'days' => count($win), 'from' => $win ? array_key_first($win) : null, 'to' => $win ? array_key_last($win) : null,
-        'pagesByType' => $types, 'pagesByBot' => array_slice($bots, 0, 15, true)];
+        'pagesByType' => $types, 'pagesByBot' => array_slice($bots, 0, 15, true), 'badDays' => $badDays] + verifyWindow($win);
 
     try { $s['security'] = $hasLogs ? securityWeek($host, $all) : null; }
     catch (Throwable $e) { $s['security'] = null; say("безопасность $host: сбой — " . $e->getMessage()); }
@@ -116,7 +170,7 @@ function plainPath(string $p): string
 function healthLines(): array
 {
     $out = [];
-    foreach (['logs' => 'журналы', 'google' => 'Google', 'yandex' => 'Яндекс', 'bing' => 'Bing', 'summary' => 'сводка', 'dashboard' => 'дашборд'] as $k => $name) {
+    foreach (['logs' => 'журналы', 'ranges' => 'списки адресов роботов', 'google' => 'Google', 'yandex' => 'Яндекс', 'bing' => 'Bing', 'summary' => 'сводка', 'dashboard' => 'дашборд'] as $k => $name) {
         $h = Ctx::$health[$k] ?? null;
         if (!$h) { $out[] = "  $name: ещё не собирался"; continue; }
         $line = "  $name: " . (!empty($h['ok']) ? 'в порядке' : 'ОШИБКА — ' . $h['error']) . ', последний успех ' . (isset($h['lastOk']) ? substr($h['lastOk'], 0, 16) : 'не было');
@@ -170,7 +224,7 @@ function buildSummary(): void
     }
     health('summary', $bad ? 'не обновлено — ' . implode('; ', $bad) : null);
     $sum = ['generated' => date('c'), 'sites' => $sites, 'health' => Ctx::$health, 'changes' => $changes,
-        'note' => 'Роботы определены по User-Agent. Запрос робота не равен визиту человека, индексации или цитированию. Статистика Google отстаёт на 2–3 дня.'];
+        'note' => 'Роботы определены по User-Agent; где владелец робота публикует свои адреса, запросы под чужой подписью (адрес не из списка или путь сканера) в заходы не идут. Запрос робота не равен визиту человека, индексации или цитированию. Статистика Google отстаёт на 2–3 дня.'];
     if ($stale) $sum['stale'] = $stale;
     $sum['attention'] = buildAttention($sum['sites']);
     writeJson(Ctx::$data . '/summary.json', $sum);
@@ -188,6 +242,13 @@ function buildSummary(): void
         $t[] = $pad($host, 26) . $pad((string) $s['urls'], 9) . $pad($g, 21) . $pad($y, 17) . $pad($b, 19) . (siteOpt($host, 'logs', true) ? ($p['index'] ?? 0) . ' / ' . $ai . ' / ' . ($p['click'] ?? 0) : 'журналы на другом сервере');
     }
     foreach ($bad as $b) $t[] = "  ДАННЫЕ НЕ ОБНОВЛЕНЫ — $b";
+    $t[] = '';
+    $t[] = 'Роботы нейросетей за 7 дней, сверка адресов (все запросы, не только страницы):';
+    foreach ($sum['sites'] as $host => $s) {
+        if (!siteOpt($host, 'logs', true)) continue;
+        if (empty($s['logs']['days'])) { $t[] = "  $host: ещё нет данных" . (!empty($s['logs']['badDays']) ? " (негодных файлов дней: {$s['logs']['badDays']})" : ''); continue; }
+        array_push($t, ...verifyLines($host, $s['logs']));
+    }
     $t[] = '';
     $t[] = 'Что требует внимания:';
     foreach ($sum['attention'] as $it) $t[] = '  ' . ['high' => '[важно]', 'mid' => '[посмотреть]', 'good' => '[хорошо]'][$it['level']] . ' ' . $it['title'];

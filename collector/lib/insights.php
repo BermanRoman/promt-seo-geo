@@ -25,7 +25,7 @@ function plural(int $n, string $one, string $few, string $many): string
 function logDays(string $host): array
 {
     $out = [];
-    foreach (glob(Ctx::$data . "/$host/logs/*.json") ?: [] as $f) { try { $j = readJson($f); } catch (Throwable $e) { say("журнал $host: " . $e->getMessage()); continue; } if (is_array($j) && isset($j['date'])) $out[$j['date']] = $j; }
+    foreach (glob(Ctx::$data . "/$host/logs/*.json") ?: [] as $f) { try { $j = readJson($f); } catch (Throwable $e) { say("журнал $host: " . $e->getMessage()); continue; } if (validDay($j) && isset($j['date']) && is_string($j['date'])) $out[$j['date']] = $j; else say("журнал $host: негодный день " . basename($f) . ', пропущен'); }
     ksort($out);
     return $out;
 }
@@ -54,6 +54,11 @@ function aiWeek(array $days): array
     arsort($pages);
     return [$by, array_slice($pages, 0, 8, true)];
 }
+
+// чужой трафик под именем робота заметен: от 50 запросов за неделю (прогон сканера даёт сотни, единичные подделки — фон)
+// и не меньше пятой части запросов с этой подписью (у крупного сайта десятки подделок среди тысяч настоящих — не новость)
+const FAKE_MIN = 50;
+const FAKE_SHARE = 0.2;
 
 function buildAttention(array $sites): array
 {
@@ -102,13 +107,30 @@ function buildAttention(array $sites): array
         foreach (['yandex' => 'Яндекс Вебмастер', 'bing' => 'Bing Webmaster'] as $k => $cab) {
             if (($s[$k]['status'] ?? 'подтверждён') !== 'подтверждён') $add('mid', "$n: сайта нет в кабинете «{$cab}»", 'Пока сайт не добавлен и не подтверждён, данных по нему не будет. Добавить его — отдельное поручение, сборщик сам ничего не добавляет.');
         }
+        if (!empty($s['logs']['distrust'])) {
+            $add('mid', "$n: адресам журнала доверять нельзя — роботы посчитаны по подписи",
+                'Ни один запрос робота не пришёл с подтверждённого адреса. ' . (!empty(Ctx::$health['ranges']['blind'])
+                    ? 'Часть списков адресов не загружена или просрочена (строка «списки адресов роботов» в здоровье сборщика): подтвердить настоящих роботов нечем.'
+                    : 'Обычно это прокси или CDN перед сайтом: проверить, какой адрес хостинг пишет в журнал.') . ' Заходы роботов по этому сайту могут быть завышены чужими.');
+        }
+        $foreign = [];
+        foreach ($s['logs']['verify'] ?? [] as $sig => $v) {
+            if ($v['fake'] >= FAKE_MIN && $v['fake'] >= FAKE_SHARE * array_sum($v)) $foreign[$sig] = $v['fake'];
+        }
+        if ($foreign) {
+            arsort($foreign);
+            $add('mid', "$n: под именем роботов приходит чужой трафик за неделю — " . implode(', ', array_map(fn($k, $v) => "$k: " . plural($v, 'запрос', 'запроса', 'запросов'), array_keys($foreign), $foreign)),
+                'Под чужой подписью — это либо адрес не из списка владельца робота, либо запрос служебного файла, как у сканера. В заходы роботов они не идут; сборщик никого не блокирует.');
+        }
         // поисковый робот давно не заходил (только если журналов хватает, чтобы судить)
         if ($s['logs']['history'] >= 5) {
             foreach (['Google', 'Яндекс'] as $bot) {
                 $last = $s['logs']['lastSeen'][$bot] ?? null;
                 if ($last === null || $last < daysAgo(5)) {
+                    $foreign = $bot === 'Google' ? ($s['logs']['verify']['Googlebot']['fake'] ?? 0) : 0;
                     $add('mid', "$n: робот «{$bot}» не читал страницы " . ($last ? 'с ' . humanDate($last) : "за все {$s['logs']['history']} дней журналов"),
-                        'Пока робот не заходит, новые и изменённые страницы в этот поиск не попадут.');
+                        'Пока робот не заходит, новые и изменённые страницы в этот поиск не попадут.'
+                        . ($foreign ? " Под чужой подписью Googlebot за неделю было запросов: $foreign — в заходы они не идут." : ''));
                 }
             }
         }
@@ -122,7 +144,7 @@ function buildAttention(array $sites): array
         $click = array_sum(array_map(fn($v) => ($v['click'] ?? 0), $s['logs']['ai']));
         if ($user >= 10 || $click >= 1) {
             $add('good', siteName($host) . ': нейросети открывали страницы по просьбе людей ' . plural($user, 'раз', 'раза', 'раз') . ' за неделю'
-                . ($click ? ', людей перешло из ответов: ' . $click : ''), 'Это значит, что сайт попадает в ответы нейросетей на живые вопросы.');
+                . ($click ? ', людей перешло из ответов: ' . $click : '') . (!empty($s['logs']['distrust']) ? ' (по подписи, адреса не сверены)' : ''), 'Это значит, что сайт попадает в ответы нейросетей на живые вопросы.');
         }
     }
     usort($items, fn($a, $b) => array_search($a['level'], ['high', 'mid', 'good']) <=> array_search($b['level'], ['high', 'mid', 'good']));

@@ -19,6 +19,7 @@
   "dashboardHide": [],
   "securityAllow": {},
   "siteOptions": {},
+  "extraRanges": {},
   "names": {
     "blog.example.ru": "Блог",
     "shop.example.ru": "Магазин"
