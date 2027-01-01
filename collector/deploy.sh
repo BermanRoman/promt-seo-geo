@@ -45,7 +45,10 @@ TMP=""
 cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; "${SSH[@]}" -O exit "$HOST" 2>/dev/null || true; rm -rf "$(dirname "$SOCK")"; }
 trap cleanup EXIT
 
-if command -v php >/dev/null; then for f in collect.php lib/*.php web/*.php; do php -l "$f" >/dev/null; done; fi
+if command -v php >/dev/null; then for f in collect.php lib/*.php web/*.php; do php -l "$f" >/dev/null; done
+  # таблица подписей пробы: битая не должна уехать на хостинг
+  php -r 'require "lib/logs.php"; [, $e, $w] = probeUaLoad("lib/user-agents.json"); if ($e !== null) { fwrite(STDERR, "✗ $e\n"); exit(1); } if ($w !== null) echo "! $w\n";'
+fi
 "${SSH[@]}" "$HOST" 'mkdir -p ~/collector/secrets ~/collector/data ~/collector/feed && chmod 700 ~/collector ~/collector/secrets ~/collector/data ~/collector/feed'
 rsync -az --delete -e "${SSH[*]}" --exclude=data/ --exclude=secrets/ --exclude=feed/ --exclude=web/ --exclude=sites.json --exclude=tools/ --exclude=tests/ --exclude=fonts/ --exclude='*.sh' --exclude='*.md' --exclude='sites.example.json' --exclude=.DS_Store ./ "$HOST:collector/"
 rsync -az -e "${SSH[*]}" "$CFG" "$HOST:collector/sites.json"

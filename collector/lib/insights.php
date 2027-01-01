@@ -31,6 +31,16 @@ function logDays(string $host): array
     return $out;
 }
 
+// разбивка переходов из summary.json: сервис → [tag, unsplit]; негодный вид читается как пустой и страницу не роняет
+function clickSplit(mixed $split): array
+{
+    $out = [];
+    foreach (is_array($split) ? $split : [] as $who => $v) {
+        foreach (['tag', 'unsplit'] as $k) $out[$who][$k] = is_array($v) && isCount($v[$k] ?? null) ? $v[$k] : 0;
+    }
+    return $out;
+}
+
 // когда робот в последний раз запрашивал страницы сайта: сервис → дата
 function lastSeen(array $days): array
 {
@@ -39,21 +49,28 @@ function lastSeen(array $days): array
     return $seen;
 }
 
-// нейросети за последние 7 полных дней: сервис → [user, search, train, click]; и страницы, которые читали по просьбе людей
+// нейросети за последние 7 полных дней: сервис → [user, search, train, click]; страницы, которые читали по просьбе людей;
+// и разбивка переходов: сервис → [tag — только по метке, unsplit — из дней без разбивки]
 function aiWeek(array $days): array
 {
-    $from = daysAgo(7); $by = []; $pages = [];
+    $from = daysAgo(7); $by = []; $pages = []; $split = [];
     foreach ($days as $d => $j) {
         if ($d < $from || $d >= today()) continue;
         foreach ($j['rows'] as $r) {
             if (!in_array($r['type'], ['user', 'search', 'train', 'click'], true)) continue;
             $who = in_array($r['who'], ['OpenAI', 'Anthropic'], true) ? ['OpenAI' => 'ChatGPT', 'Anthropic' => 'Claude'][$r['who']] : $r['who'];
             $by[$who][$r['type']] = ($by[$who][$r['type']] ?? 0) + $r['n'];
+            if ($r['type'] === 'click') {
+                $split[$who] ??= ['tag' => 0, 'unsplit' => 0];
+                // дни прежней версии и негодное поле — «не разделено»
+                if (isCount($r['tag'] ?? null) && $r['tag'] <= $r['n']) $split[$who]['tag'] += $r['tag'];
+                else $split[$who]['unsplit'] += $r['n'];
+            }
             if (in_array($r['type'], ['user', 'click'], true) && $r['path'] !== null) $pages[$r['path']] = ($pages[$r['path']] ?? 0) + $r['n'];
         }
     }
     arsort($pages);
-    return [$by, array_slice($pages, 0, 8, true)];
+    return [$by, array_slice($pages, 0, 8, true), $split];
 }
 
 // чужой трафик под именем робота заметен: от 50 запросов за неделю (прогон сканера даёт сотни, единичные подделки — фон)
@@ -144,9 +161,14 @@ function buildAttention(array $sites): array
     foreach ($sites as $host => $s) {
         $user = array_sum(array_map(fn($v) => ($v['user'] ?? 0), $s['logs']['ai']));
         $click = array_sum(array_map(fn($v) => ($v['click'] ?? 0), $s['logs']['ai']));
+        $split = clickSplit($s['logs']['aiSplit'] ?? null);
+        $mark = array_filter(['только по метке' => array_sum(array_column($split, 'tag')), 'не разделено' => array_sum(array_column($split, 'unsplit'))]);
+        // все переходы из старых дней — разбивать нечего, вывод остаётся как был
+        if (empty($mark['только по метке']) && ($mark['не разделено'] ?? 0) >= $click) $mark = [];
+        $mark = implode(', ', array_map(fn($k, $v) => "$k: $v", array_keys($mark), $mark));
         if ($user >= 10 || $click >= 1) {
             $add('good', siteName($host) . ': нейросети открывали страницы по просьбе людей ' . plural($user, 'раз', 'раза', 'раз') . ' за неделю'
-                . ($click ? ', людей перешло из ответов: ' . $click : '') . (!empty($s['logs']['distrust']) ? ' (по подписи, адреса не сверены)' : ''), 'Это значит, что сайт попадает в ответы нейросетей на живые вопросы.');
+                . ($click ? ', людей перешло из ответов: ' . $click . ($mark !== '' ? " ($mark)" : '') : '') . (!empty($s['logs']['distrust']) ? ' (по подписи, адреса не сверены)' : ''), 'Это значит, что сайт попадает в ответы нейросетей на живые вопросы.');
         }
     }
     usort($items, fn($a, $b) => array_search($a['level'], ['high', 'mid', 'good']) <=> array_search($b['level'], ['high', 'mid', 'good']));

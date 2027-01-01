@@ -40,9 +40,13 @@ const SERVICE_FILES = ['/robots.txt', '/llms.txt', '/llms-full.txt', '/sitemap.x
 const NOT_HUMAN = '~bot|crawl|spider|curl|wget|python|scrapy|headless|okhttp|go-http|java/|libwww|monitor|preview|scan|fetch|http-?client|facebookexternalhit|whatsapp|telegram~i';
 // 3 — добавлен блок security; 4 — в нём узнаётся заглушка входа хостинга; 5 — люди считаются только с загрузкой оформления;
 // 6 — сверка роботов по адресам (блок verify), чужие подписи не в счёте, filesMiss — служебные файлы с ответом 404.
+// 7 — у строк переходов людей поле tag: сколько из них только по метке, без реферера нейросети; в переходы идут только
+// ответы 200 и 304 не от программ (NOT_HUMAN), поэтому с рядами прежних версий их напрямую не сравнить
 // Дни версий ниже 6, которых в журналах уже нет, остаются как есть: без verify они читаются как посчитанные «по подписи»
-const LOG_VERSION = 6;
+const LOG_VERSION = 7;
 const PEOPLE_VERSION = 5;
+// столько разных путей на день и тип хранится поимённо, остальные — в строке без пути: поток выдуманных адресов не раздувает файл дня
+const LOG_PATHS_CAP = 2000;
 const ASSET = '~\.(css|js|mjs|woff2?|ttf|png|jpe?g|webp|avif|svg|gif|ico)$~i';
 const MONTHS = ['Jan' => '01', 'Feb' => '02', 'Mar' => '03', 'Apr' => '04', 'May' => '05', 'Jun' => '06',
     'Jul' => '07', 'Aug' => '08', 'Sep' => '09', 'Oct' => '10', 'Nov' => '11', 'Dec' => '12'];
@@ -54,18 +58,25 @@ function agentOf(string $ua): ?array
 }
 
 // Человек пришёл из ответа нейросети: хост реферера или utm_source. Вхождение строки в путь не считается.
-function aiSource(string $target, string $referer): ?string
+// [сервис, только по метке]. Метка остаётся в ссылке, скопированной из ответа и вставленной куда угодно,
+// поэтому переход без реферера нейросети считается отдельно.
+function aiSource(string $target, string $referer): ?array
 {
     $h = parse_url($referer, PHP_URL_HOST);
     if (is_string($h)) {
         $h = preg_replace('/^www\./', '', strtolower($h));
-        foreach (SOURCE_HOSTS as $s => $name) if ($h === $s || str_ends_with($h, ".$s")) return $name;
+        foreach (SOURCE_HOSTS as $s => $name) if ($h === $s || str_ends_with($h, ".$s")) return [$name, false];
     }
     $q = strpos($target, '?');
     if ($q !== false) {
-        parse_str(explode('#', substr($target, $q + 1))[0], $params);
-        $v = isset($params['utm_source']) && is_string($params['utm_source']) ? strtolower(trim($params['utm_source'])) : '';
-        if ($v !== '') return SOURCE_HOSTS[$v] ?? UTM_SHORT[$v] ?? null;
+        // без parse_str: на тысячах параметров он сыплет предупреждениями с путём на сервере
+        $v = '';
+        foreach (explode('&', explode('#', substr($target, $q + 1))[0]) as $pair) {
+            $kv = explode('=', $pair, 2);
+            if (urldecode($kv[0]) === 'utm_source') $v = strtolower(trim(urldecode($kv[1] ?? '')));
+        }
+        $name = $v !== '' ? (SOURCE_HOSTS[$v] ?? UTM_SHORT[$v] ?? null) : null;
+        if ($name !== null) return [$name, true];
     }
     return null;
 }
@@ -143,7 +154,7 @@ function validDay(mixed $j): bool
 {
     if (!is_array($j) || !is_int($j['lines'] ?? null) || !is_array($j['rows'] ?? null) || !is_array($j['status'] ?? []) || !is_int($j['status']['5xx'] ?? 0)) return false;
     foreach ($j['rows'] as $r) {
-        if (!is_array($r) || !is_string($r['who'] ?? null) || !is_string($r['ua'] ?? null) || !is_string($r['type'] ?? null) || !is_int($r['n'] ?? null)
+        if (!is_array($r) || !is_string($r['who'] ?? null) || !is_string($r['ua'] ?? null) || !is_string($r['type'] ?? null) || !isCount($r['n'] ?? null)
             || !array_key_exists('path', $r) || !(is_string($r['path']) || $r['path'] === null)) return false;
     }
     if (isset($j['people']) && ($j['v'] ?? 1) >= PEOPLE_VERSION && !is_int($j['visitors'] ?? null)) return false;
@@ -204,7 +215,7 @@ function parseLogFile(string $file, array &$days, array &$seen, array $paths, st
         $seen['parsed']++;
         $d = sprintf('%s-%s-%02d', $m[4], MONTHS[$m[3]], (int) $m[2]);
         $t = $m[5];
-        if (!isset($days[$d])) $days[$d] = ['lines' => 0, 'first' => $t, 'last' => $t, 'status' => [], 'people' => 0, 'visitors' => [], 'security' => emptySecurity(), 'verify' => [], 'held' => []] + emptyBots();
+        if (!isset($days[$d])) $days[$d] = ['lines' => 0, 'first' => $t, 'last' => $t, 'status' => [], 'people' => 0, 'visitors' => [], 'security' => emptySecurity(), 'verify' => [], 'held' => [], 'paths' => []] + emptyBots();
         $f = &$days[$d];
         $f['lines']++;
         if ($t < $f['first']) $f['first'] = $t;
@@ -217,7 +228,8 @@ function parseLogFile(string $file, array &$days, array &$seen, array $paths, st
         countSecurity($f['security'], $path, (int) $m[8], $ua, $allow, isLoginStub($host, $path, $target, (int) $m[9]));
         $page = $m[6] === 'GET' && str_ends_with($path, '/');
         $a = agentOf($ua);   // подпись робота — не переход человека, даже с меткой или реферером нейросети
-        $src = $page && !$a && !preg_match('/bot|crawl|spider/i', $ua) ? aiSource($target, $m[10]) : null;
+        // переход человека — открытая страница (200 или 304) и тот же отсев программ, что при счёте людей
+        $src = $page && !$a && ($m[8] === '200' || $m[8] === '304') && strlen($ua) > 20 && !preg_match(NOT_HUMAN, $ua) ? aiSource($target, $m[10]) : null;
         // сверка: ok — адрес из списка владельца, none — списка нет, fake — чужой адрес или путь сканера
         $held = null;
         if ($a) {
@@ -249,7 +261,7 @@ function parseLogFile(string $file, array &$days, array &$seen, array $paths, st
             continue;
         }
         $rec = null;
-        if ($src !== null) $rec = [$src, 'browser', 'click'];
+        if ($src !== null) $rec = [$src[0], 'browser', 'click'];
         elseif ($a) $rec = [$a[1], $a[0], $a[2]];
         if ($rec === null) {
             // люди — оценка по журналу: успешное открытие страницы из карты сайта не роботом; в счёт идут только посетители,
@@ -260,12 +272,17 @@ function parseLogFile(string $file, array &$days, array &$seen, array $paths, st
         }
         if ($held !== null) { $f['held'][$held] ??= emptyBots(); $bots = &$f['held'][$held]; } else $bots = &$f;
         $bots['total']++;
-        $ok = $m[8] === '200' ? 1 : 0;
+        $ok = $m[8] === '200' || ($src !== null && $m[8] === '304') ? 1 : 0;
         $p = $ok && strlen($path) <= 200 ? $path : null;   // путь строки с ответом не 200 — null («прочие»)
+        if ($p !== null && !isset($f['paths'][$rec[2]][$p])) {
+            if (count($f['paths'][$rec[2]] ?? []) >= LOG_PATHS_CAP) $p = null;
+            else $f['paths'][$rec[2]][$p] = true;
+        }
         $key = "$rec[0]|$rec[1]|$rec[2]|" . ($p ?? '');
         if (!isset($bots['rows'][$key])) $bots['rows'][$key] = ['who' => $rec[0], 'ua' => $rec[1], 'type' => $rec[2], 'path' => $p, 'ok' => 0, 'n' => 0];
         $bots['rows'][$key]['n']++;
         $bots['rows'][$key]['ok'] += $ok;
+        if ($src !== null) $bots['rows'][$key]['tag'] = ($bots['rows'][$key]['tag'] ?? 0) + (int) $src[1];
         $bots['ips']["$rec[0]|$rec[2]"][$m[1]] = true;
         unset($bots, $f);
     }
@@ -371,5 +388,7 @@ function collectLogs(?string $only): void
     $error = null;
     if ($noFiles && count($noFiles) === count($hosts)) $error = 'журналов нет ни у одного сайта';
     elseif ($lines > 0 && $parsed < $lines / 2) $error = "формат журнала не распознан: разобрано $parsed строк из $lines";
-    health('logs', $error, ['lines' => $lines, 'parsed' => $parsed]);
+    // на разбор журналов таблица подписей пробы не влияет, но о её поломке сказать нужно
+    [, $uaError, $uaWarning] = probeUaLoad(probeUaFile());
+    health('logs', $error, ['lines' => $lines, 'parsed' => $parsed, 'note' => $uaError !== null ? "$uaError; журналы разобраны" : (string) $uaWarning]);
 }

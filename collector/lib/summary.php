@@ -16,6 +16,13 @@ function logWindow(string $host, int $days, int &$bad = 0): array
     return $out;
 }
 
+// «переходов 5, из них только по метке 2»; дни без разбивки названы отдельно
+function clickText(int $n, int $tag, int $unsplit): string
+{
+    if ($unsplit >= $n) return "переходов $n, не разделено";
+    return "переходов $n, из них только по метке $tag" . ($unsplit ? ", не разделено $unsplit" : '');
+}
+
 // подпись робота нейросети (ИИ-поиск, чтение по просьбе человека, обучение)
 function aiAgent(string $sig): bool
 {
@@ -138,8 +145,8 @@ function siteSummary(string $host): array
     }
     arsort($bots);
     $all = $hasLogs ? logDays($host) : [];
-    [$ai, $aiPages] = aiWeek($all);
-    $s['logs'] = ['history' => count($all), 'lastSeen' => lastSeen($all), 'ai' => $ai, 'aiPages' => $aiPages, 'days' => count($win), 'from' => $win ? array_key_first($win) : null, 'to' => $win ? array_key_last($win) : null,
+    [$ai, $aiPages, $aiSplit] = aiWeek($all);
+    $s['logs'] = ['history' => count($all), 'lastSeen' => lastSeen($all), 'ai' => $ai, 'aiSplit' => $aiSplit, 'aiPages' => $aiPages, 'days' => count($win), 'from' => $win ? array_key_first($win) : null, 'to' => $win ? array_key_last($win) : null,
         'pagesByType' => $types, 'pagesByBot' => array_slice($bots, 0, 15, true), 'badDays' => $badDays] + verifyWindow($win);
 
     try { $s['probe'] = probeSite($host); }
@@ -246,6 +253,14 @@ function buildSummary(): void
     }
     foreach ($bad as $b) $t[] = "  ДАННЫЕ НЕ ОБНОВЛЕНЫ — $b";
     $t[] = '';
+    $clicks = [];
+    foreach ($sum['sites'] as $host => $s) {
+        $total = (int) array_sum(array_map(fn($v) => $v['click'] ?? 0, $s['logs']['ai'] ?? []));
+        $split = $s['logs']['aiSplit'] ?? null;
+        $parts = clickSplit($split);
+        if ($total) $clicks[] = "  $host: " . clickText($total, (int) array_sum(array_column($parts, 'tag')), is_array($split) ? (int) array_sum(array_column($parts, 'unsplit')) : $total);
+    }
+    if ($clicks) array_push($t, 'Переходы людей из нейросетей за 7 дней:', ...[...$clicks, '']);
     $t[] = 'Роботы нейросетей за 7 дней, сверка адресов (все запросы, не только страницы):';
     foreach ($sum['sites'] as $host => $s) {
         if (!siteOpt($host, 'logs', true)) continue;

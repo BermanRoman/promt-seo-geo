@@ -224,7 +224,7 @@ $b->run();
 eq([$b->v('Claude-User'), $b->n('Claude-User')], ['0/0/3', 3], 'убранный extraRanges оставил прежний вердикт');
 $day = $b->day(); $day['v'] = 5; $day['rows'] = []; unset($day['verify'], $day['cond']); $b->put($day);
 $b->run();
-eq([$b->day()['v'], $b->day()['people'], $b->n('GPTBot')], [6, 7, 2], 'пересчёт дня прежней версии');
+eq([$b->day()['v'], $b->day()['people'], $b->n('GPTBot')], [7, 7, 2], 'пересчёт дня прежней версии');
 $day = $b->day(); $day['v'] = 5; $day['first'] = '00:00:00'; unset($day['verify'], $day['cond']); $b->put($day);
 $b->run();
 check($b->day()['v'] === 5 && !isset($b->day()['verify']), 'тронут день, покрытый журналом частично');
@@ -418,4 +418,104 @@ foreach (['rows строки' => ['rows' => ['x']], 'rows без полей' => 
     $t = $b->txt();
     check(!str_contains($t, 'НЕ ОБНОВЛЕНЫ') && str_contains($t, 'негодных файлов дней пропущено: 1') && str_contains($t, 'a.example.ru: попыток 1'), "негодный день ($name) в сводке");
     check(!preg_match('/Warning|Fatal/', $b->out . $b->page()), "негодный день ($name): предупреждения PHP");
+}
+
+// ——— переходы людей: с реферером нейросети и только по метке
+$b = new Box();
+$visit = fn(string $target, string $ref, string $ip = '203.0.113.6') => line($ip, $target, BROWSER, 200, $ref);
+$b->log([$visit('/posts/a/?utm_source=chatgpt.com', 'https://chatgpt.com/'), $visit('/posts/a/', 'https://chatgpt.com/'),
+    $visit('/posts/a/?utm_source=chatgpt.com', '-'), $visit('/posts/a/?utm_source=chatgpt.com', 'https://t.me/'), $visit('/?utm_source=perplexity', '-'),
+    $visit('/', 'https://claude.ai/'), line(OK, '/', 'GPTBot')]);
+$b->run();
+$clicks = function () use ($b) { return array_values(array_filter($b->day()['rows'], fn($r) => $r['type'] === 'click')); };
+$sum = function (string $who, string $k) use ($clicks) { return array_sum(array_map(fn($r) => $r['who'] === $who ? ($r[$k] ?? 0) : 0, $clicks())); };
+eq([$sum('ChatGPT', 'n'), $sum('ChatGPT', 'tag'), $sum('Perplexity', 'tag'), $sum('Claude', 'n'), $sum('Claude', 'tag')], [4, 2, 1, 1, 0], 'разбивка переходов по рефереру и метке');
+check(!array_filter($b->day()['rows'], fn($r) => $r['type'] !== 'click' && array_key_exists('tag', $r)), 'поле tag у строки робота');
+check(str_contains($b->txt(), 'a.example.ru: переходов 6, из них только по метке 3'), 'сводка: переходы по метке');
+check(str_contains($b->txt(), 'людей перешло из ответов: 6 (только по метке: 3)'), 'вывод «[хорошо]» без пометки метки');
+$page = $b->page();
+check(str_contains($page, '4 <span class="note">из них только по метке 2</span>'), 'дашборд: пометка у ChatGPT');
+check(substr_count($page, 'из них только по метке') === 2, 'дашборд: пометка без переходов по метке');
+$b->conf(['dashboardBrief' => true]);
+check(str_contains($b->page(), '4 <span class="note">из них только по метке 2</span>'), 'dashboardBrief убрал пометку метки');
+$b->conf([]);
+// день прежней версии, который ещё целиком в журнале, пересчитывается с разбивкой
+$day = $b->day(); $day['v'] = 6; foreach ($day['rows'] as &$r) unset($r['tag']); unset($r); $b->put($day);
+$b->run();
+eq([$b->day()['v'], $sum('ChatGPT', 'tag')], [7, 2], 'день версии 6 не пересчитан');
+// ушедший из журнала читается по-старому: «не разделено»
+$old = $b->day(); $old['v'] = 6; $old['date'] = dayName(3); foreach ($old['rows'] as &$r) unset($r['tag']); unset($r); $b->put($old, 3);
+$b->run();
+eq($b->day(3)['v'], 6, 'тронут день, ушедший из журнала');
+check(str_contains($b->txt(), 'переходов 12, из них только по метке 3, не разделено 6'), 'сводка: смесь старых и новых дней');
+unlink($b->file());
+$b->log([line(OK, '/', 'GPTBot', ago: 2)]);
+$b->run();
+check(str_contains($b->txt(), 'переходов 6, не разделено') && !str_contains($b->page(), 'только по метке'), 'только старые дни');
+// негодное поле tag — «не разделено», а не выдуманные числа
+$old['rows'] = array_map(fn($r) => $r['type'] === 'click' ? ['tag' => $r['n'] + 5] + $r : $r, $old['rows']); $b->put($old, 3);
+$b->run();
+check(str_contains($b->txt(), 'переходов 6, не разделено'), 'негодный tag принят');
+
+// ——— полные строки подписей: имя в подписи решает, слова Chrome и Macintosh человеком не делают
+$full = array_filter(json_decode(file_get_contents("$code/lib/user-agents.json"), true), fn($k) => $k[0] !== '_', ARRAY_FILTER_USE_KEY);
+eq(count($full), 15, 'строк в таблице подписей');
+foreach ($full as $sig => $ua) eq(agentOf($ua)[0] ?? null, $sig, "полная строка $sig отнесена не к своей подписи");
+$b = new Box();
+$i = 0; $log = [];
+// каждый робот со своего адреса открывает страницу с меткой нейросети и берёт оформление, как настоящий браузер
+foreach ($full as $sig => $ua) { $ip = '203.0.113.' . (++$i); array_push($log, line($ip, '/posts/a/?utm_source=chatgpt.com', $ua, 200, 'https://chatgpt.com/'), line($ip, '/a.css', $ua)); }
+$b->log($log);
+$b->run();
+$d = $b->day();
+eq([$d['visitors'], $d['people'], count(array_filter($d['rows'], fn($r) => $r['type'] === 'click'))], [0, 0, 0], 'робот с полной строкой принят за человека');
+$names = array_column($d['rows'], 'ua'); sort($names); $want = array_keys(array_filter($full, fn($k) => !isset($d['verify'][$k]) || $d['verify'][$k]['fake'] === 0, ARRAY_FILTER_USE_KEY)); sort($want);
+eq($names, $want, 'строки роботов с полными подписями');
+
+// ——— переходы: только открытые страницы и не программы
+$b = new Box();
+$go = fn(string $ua, int $status = 200, string $ref = '-', string $ip = '203.0.113.6') => line($ip, '/posts/a/?utm_source=chatgpt.com', $ua, $status, $ref);
+$b->log([$go('WhatsApp/2.23.20.0 A (link preview)'), $go('facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)'), $go('curl/8.0.1 (x86_64-pc-linux-gnu)'),
+    $go('curl/8.0.1 (x86_64-pc-linux-gnu)', 200, 'https://chatgpt.com/'), $go('Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/120.0'), $go('Mozilla/5.0'),
+    $go(BROWSER, 301), $go(BROWSER, 404), $go(BROWSER, 500), $go(BROWSER), $go(BROWSER, 304)]);
+$b->run();
+$rows = array_values(array_filter($b->day()['rows'], fn($r) => $r['type'] === 'click'));
+eq([array_sum(array_column($rows, 'n')), array_sum(array_column($rows, 'tag')), array_sum(array_column($rows, 'ok')), array_column($rows, 'path')], [2, 2, 2, ['/posts/a/']], 'переходы: программы и не открытые страницы');
+
+// ——— тысячи параметров: без предупреждений, метка находится
+$b = new Box();
+$b->log([line('203.0.113.6', '/posts/a/?' . str_repeat('a=1&', 3000) . 'utm_source=chatgpt.com', BROWSER)]);
+eq($b->run(), 0, $b->out);
+check(!preg_match('/Warning|Input variables/', $b->out), 'предупреждения PHP на тысячах параметров');
+eq(array_sum(array_column($b->day()['rows'], 'n')), 1, 'метка после тысяч параметров');
+
+// ——— поток разных адресов не раздувает файл дня
+$b = new Box();
+$b->log(array_map(fn($i) => line('203.0.113.6', "/x$i/?utm_source=chatgpt.com", BROWSER), range(1, LOG_PATHS_CAP + 50)));
+$b->run();
+$rows = $b->day()['rows'];
+eq([count($rows), array_sum(array_column($rows, 'n')), array_sum(array_map(fn($r) => $r['path'] === null ? $r['n'] : 0, $rows))], [LOG_PATHS_CAP + 1, LOG_PATHS_CAP + 50, 50], 'потолок путей в дне');
+
+// ——— негодное n — день пропускается с заметкой
+foreach ([-3, PHP_INT_MAX, 1000000000] as $n) {
+    $b = new Box();
+    $b->put(['v' => 6, 'date' => dayName(3), 'lines' => 1, 'rows' => [['who' => 'ChatGPT', 'ua' => 'browser', 'type' => 'click', 'path' => '/', 'ok' => 1, 'n' => $n]]], 3);
+    $b->put(['v' => 6, 'date' => dayName(2), 'lines' => 1, 'rows' => [['who' => 'ChatGPT', 'ua' => 'ChatGPT-User', 'type' => 'user', 'path' => '/', 'ok' => 1, 'n' => $n]]], 2);
+    $b->log([line(OK, '/', 'GPTBot')]);
+    eq($b->run(), 0, "негодное n: $b->out");
+    check(str_contains($b->txt(), 'негодных файлов дней пропущено: 2') && !str_contains($b->txt(), 'переходов') && !preg_match('/Warning|Fatal/', $b->out . $b->page()), "негодное n=$n принято");
+}
+
+// ——— негодный aiSplit в summary.json и смешанная неделя
+$b = new Box();
+$b->put(['v' => 6, 'date' => dayName(3), 'lines' => 1, 'rows' => [['who' => 'ChatGPT', 'ua' => 'browser', 'type' => 'click', 'path' => '/', 'ok' => 1, 'n' => 4]]], 3);
+$b->log([line('203.0.113.6', '/?utm_source=chatgpt.com', BROWSER)]);
+$b->run();
+check(str_contains($b->txt(), 'людей перешло из ответов: 5 (только по метке: 1, не разделено: 4)'), 'вывод смешанной недели');
+$sum = json_decode(file_get_contents("$b->dir/data/summary.json"), true);
+foreach (['x', 5, ['ChatGPT' => 'x'], ['ChatGPT' => ['tag' => 'x', 'unsplit' => []]]] as $bad) {
+    $sum['sites']['a.example.ru']['logs']['aiSplit'] = $bad;
+    file_put_contents("$b->dir/data/summary.json", json_encode($sum));
+    $page = $b->page();
+    check(str_contains($page, '<h2>Безопасность') && !preg_match('/Warning|Fatal/', $page), 'негодный aiSplit: ' . json_encode($bad));
 }

@@ -36,15 +36,18 @@ const REFERRERS = [
 const SUSPICIOUS_PATH = /^\/(\.env|\.git|wp-|xmlrpc\.php|phpmyadmin|\.aws|\.ssh)/i;
 
 // Ночная проба сборщика (collector/lib/probe.php) ходит на свой же сайт с подписями роботов: это не заходы.
-// Правило то же, что в разборе сборщика: метод, адрес с меткой и подпись совпадают точно. Совпадение списков проверяет тест.
+// Правило то же, что в разборе сборщика: метод и адрес с меткой точно, подпись — контрольная браузерная строка или имя робота пробы.
+// Совпадение списков проверяет тест.
 export const PROBE_NAMES = ['ChatGPT-User', 'OAI-SearchBot', 'GPTBot', 'Perplexity-User', 'PerplexityBot', 'Claude-User', 'Claude-SearchBot', 'ClaudeBot',
   'MistralAI-User', 'DuckAssistBot', 'Amazonbot', 'Bytespider', 'CCBot', 'Googlebot', 'YandexBot', 'bingbot'];
 export const PROBE_BROWSER = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
-const PROBE_UAS = new Set([PROBE_BROWSER, ...PROBE_NAMES.map((n) => `Mozilla/5.0 (compatible; ${n}/1.0)`)]);
 const PROBE_LINE = /^\S+ \S+ \S+ \[[^\]]*\] "GET (?:\/|\/robots\.txt)\?collector-probe=1(?: [^"]*)?" \d{3} \S+ "[^"]*" "([^"]*)"/;
+// подпись узнаётся по имени, как в сборщике: смена версии в строке не превращает прошлые пробы в визиты
 export function isProbeLine(line) {
   const m = PROBE_LINE.exec(line);
-  return m !== null && PROBE_UAS.has(m[1]);
+  if (m === null) return false;
+  const ua = m[1].toLowerCase();
+  return m[1] === PROBE_BROWSER || PROBE_NAMES.some((n) => ua.includes(n.toLowerCase()));
 }
 
 const MONTHS = { Jan: '01', Feb: '02', Mar: '03', Apr: '04', May: '05', Jun: '06', Jul: '07', Aug: '08', Sep: '09', Oct: '10', Nov: '11', Dec: '12' };

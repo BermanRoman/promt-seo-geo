@@ -77,7 +77,7 @@ eq((4 + count($agents) * 2 * PROBE_ATTEMPTS * 3) < PROBE_LOG_CAP, true, 'пот�
 stub([]);
 run();
 eq(line(H), 'хостинг отдаёт роботам нейросетей и поисковиков: все 16 подписей', 'все проходят');
-eq(day(0)[H]['agents']['GPTBot']['/'], ['n' => 2, 'ok' => 2, 'other' => []], 'две попытки на пару');
+eq(day(0)[H]['agents']['GPTBot']['/'], ['n' => 2, 'ok' => 2, 'other' => [], 'len' => [1000], 'mark' => true], 'две попытки на пару; только длина и признак');
 eq([day(0)[H]['control']['/robots.txt']['n'], is_int(day(0)[H]['at'])], [2, true], 'контрольный запрос и время');
 eq(attention(H, 'high') . attention(H, 'mid'), '', 'выводы без отказов');
 has(txt(), 'проба роботов нейросетей: в порядке', 'здоровье');
@@ -281,6 +281,215 @@ eq($rec['control']['/']['n'], 1, 'контрольный после срока')
 $src = (string) file_get_contents("$code/lib/probe.php");
 eq([str_contains($src, 'CURLOPT_FOLLOWLOCATION => false'), str_contains($src, 'CURLOPT_SSL_VERIFY'), str_contains($src, 'https://$host$path')], [true, false, true], 'перенаправления, проверка сертификата или схема');
 
+// другая страница с кодом 200
+$tiny = ['code' => 200, 'len' => 300, 'mark' => true];
+fresh();
+stub([H . '|/|OAI-SearchBot' => $tiny, H . '|/|GPTBot' => ['code' => 200, 'len' => 1000, 'mark' => false], H2 . '|/robots.txt|OAI-SearchBot' => ['code' => 200, 'len' => 1000, 'mark' => false]]);
+run();
+has(line(H), 'отдаёт другую страницу (возможно, проверка на робота) — OAI-SearchBot (одна ночь); GPTBot (одна ночь)', 'короче вдвое и без признака');
+has(line(H2), 'другую страницу (возможно, проверка на робота) — OAI-SearchBot', 'robots.txt без User-agent');
+hasNot(line(H), 'отказы', 'подмена названа отказом');
+eq([day(0)[H]['agents']['OAI-SearchBot']['/']['other'], day(0)[H]['agents']['OAI-SearchBot']['/']['len']], [['короче' => 4], [300]], 'в файле только длина и исход');
+eq(attention(H, 'high'), '', 'одна ночь подмены не «важно»');
+has(attention(H, 'mid'), 'другая страница', 'одна ночь — «посмотреть»');
+night(); run();
+has(line(H), 'OAI-SearchBot (2 ночи подряд)', 'две ночи подмены');
+has(attention(H, 'high'), 'OAI-SearchBot', 'две ночи у робота ответов — «важно»');
+hasNot(attention(H, 'high'), 'GPTBot', 'роботу обучения не «важно»');
+has(attention(H, 'mid'), 'GPTBot', 'роботу обучения — «посмотреть»');
+// повтор в тот же день не стирает
+stub([]); run();
+has(line(H), 'сегодня раньше другую страницу получали: OAI-SearchBot, GPTBot', 'удачный повтор стёр подмену');
+// порог: ровно вдвое — та же страница
+fresh();
+stub([H . '|/|GPTBot' => ['len' => 500], H . '|/|CCBot' => ['len' => 2000]]);
+run();
+has(line(H), 'все 16', 'разница ровно вдвое принята за подмену');
+// одна попытка из двух — плавающий; 403 вместе с заглушкой — отказ
+fresh();
+stub([H . '|/|GPTBot' => [$tiny, '200'], H . '|/|CCBot' => ['403', $tiny]]);
+run();
+has(line(H), 'плавающие отказы (часть попыток) — GPTBot: заглушка ×', 'часть попыток');
+has(line(H), 'отказы роботам — CCBot', 'смесь отказа и заглушки — отказ');
+// длиннее у одного робота, у остальных как у браузера — подмена у этого робота
+fresh();
+stub([H . '|/|GPTBot' => ['len' => 5000]]);
+run();
+has(line(H), 'другую страницу (возможно, проверка на робота) — GPTBot', 'заглушка длиннее настоящей страницы');
+// порог: чуть больше вдвое — другая страница
+foreach ([499, 2001] as $len) {
+    fresh();
+    stub([H . '|/|GPTBot' => ['len' => $len]]);
+    run();
+    has(line(H), 'другую страницу (возможно, проверка на робота) — GPTBot', "порог $len");
+}
+// все роботы получают страницу намного длиннее или короче браузерной: чья настоящая, неизвестно — не выше «посмотреть»
+foreach ([['len' => 100], ['len' => 5000]] as $i => $browser) {
+    fresh();
+    stub([H . '|/|browser' => $browser]);
+    run(); night(); run();
+    has(line(H), 'по / роботам и браузеру отдаются разные страницы (роботам намного ' . ['длиннее', 'короче'][$i], 'разные страницы');
+    hasNot(line(H), 'другую страницу (возможно', 'хостинг обвинён');
+    hasNot(line(H), 'все 16', 'разные страницы приняты за успех');
+    eq(attention(H, 'high'), '', 'разные страницы стали «важно»');
+    has(attention(H, 'mid'), 'отдаются разные страницы', 'нет вывода о разных страницах');
+}
+// вместо robots.txt всем веб-страница, а на главной роботам отказ: отказ остаётся, совета про защиту из-за robots.txt нет
+$web = ['code' => 200, 'len' => 1000, 'mark' => false, 'page' => true];
+fresh();
+stub([H . '|/robots.txt|*' => $web, H . '|/|GPTBot' => 403, H . '|/|OAI-SearchBot' => $tiny]);
+run(); night(); run();
+has(line(H), 'на /robots.txt сайт отдаёт веб-страницу — файла, похоже, нет', 'веб-страница вместо robots.txt');
+has(line(H), 'отказы роботам — GPTBot: 403', 'отказ по главной погашен');
+has(line(H), 'другую страницу (возможно, проверка на робота) — OAI-SearchBot (2 ночи подряд)', 'подмена по главной погашена');
+has(attention(H, 'high'), 'OAI-SearchBot', 'подмена по главной не «важно»');
+has(attention(H, 'mid'), 'файла, похоже, нет', 'нет вывода о robots.txt');
+hasNot(json_encode(sum()['attention'], JSON_UNESCAPED_UNICODE), 'разные страницы', 'отсутствие robots.txt названо заглушкой');
+// только веб-страница вместо robots.txt: вывод «все подписи» остаётся; 403, 503, обрыв и 429 на robots.txt в силе
+fresh();
+stub([H . '|/robots.txt|*' => $web]);
+run();
+has(line(H), 'все 16 подписей; на /robots.txt', 'пояснение отменило вывод');
+fresh();
+stub([H . '|/robots.txt|*' => $web, H . '|/robots.txt|GPTBot' => 403, H . '|/robots.txt|CCBot' => 503, H . '|/robots.txt|bingbot' => '000', H . '|/robots.txt|YandexBot' => 429]);
+run();
+foreach (['GPTBot: 403', 'CCBot: 503', 'bingbot: нет ответа', 'YandexBot: 429'] as $part) has(line(H), $part, 'явный отказ на robots.txt');
+// браузеру веб-страница, а роботам файл — это не «файла нет»
+fresh();
+stub([H . '|/robots.txt|*' => '200', H . '|/robots.txt|browser' => $web]);
+run();
+has(line(H), 'заглушку показывают браузеру', 'веб-страница только у браузера');
+hasNot(line(H), 'файла, похоже, нет', 'файл есть');
+// страницу поменяли посреди пробы: робот совпал со свежим браузерным ответом
+fresh();
+stub([H . '|/|browser' => [['len' => 1000], ['len' => 400], ['len' => 900]], H . '|/|' . probeAgents()[0] => ['len' => 400]]);
+run();
+hasNot(line(H), 'другую страницу', 'смена страницы принята за подмену');
+// динамическая главная: контрольные длины скачут — по длине не судим, по признакам судим
+fresh();
+stub([H . '|/|browser' => [['len' => 1000], ['len' => 2500]], H . '|/|GPTBot' => [['len' => 1000], ['len' => 2500]], H . '|/|OAI-SearchBot' => $tiny,
+    H . '|/|CCBot' => ['len' => 1000, 'mark' => false]]);
+run();
+has(line(H), 'длину по / не сравниваем', 'динамическая страница');
+hasNot(line(H), 'OAI-SearchBot', 'длина при скачущем контрольном');
+hasNot(line(H), 'GPTBot', 'динамическая страница: ложная подмена');
+has(line(H), 'другую страницу (возможно, проверка на робота) — CCBot', 'признак при скачущем контрольном');
+// контрольный запрос «до» и «после» совпал, а рядом с расхождением — нет: это тоже динамика
+fresh();
+stub([H . '|/|browser' => [['len' => 1000], ['len' => 2500], ['len' => 2500], ['len' => 1000]], H . '|/|' . probeAgents()[0] => ['len' => 3000]]);
+run();
+has(line(H), 'длину по / не сравниваем', 'длины ответов рядом с расхождением не запомнены');
+// отказ и подмена — одна цепочка ночей
+fresh();
+stub([H . '|/|OAI-SearchBot' => 403]); run(); night(2); stub([H . '|/|OAI-SearchBot' => $tiny]); run();
+has(line(H), 'OAI-SearchBot (2 ночи подряд)', 'отказ, потом подмена — две ночи');
+has(attention(H, 'high'), 'OAI-SearchBot', 'две ночи разного исхода — «важно»');
+night(); stub([H . '|/|OAI-SearchBot' => 403]); run();
+has(line(H), 'OAI-SearchBot: 403 ×4 (3 ночи подряд)', 'подмена, потом отказ');
+// 429 вперемешку с заглушкой — плавающее
+fresh();
+stub([H . '|/|GPTBot' => [429, $tiny]]);
+run();
+has(line(H), 'плавающие отказы (часть попыток) — GPTBot:', '429 с заглушкой');
+hasNot(line(H), 'другую страницу', '429 с заглушкой названы полной подменой');
+hasNot(line(H), 'отказы роботам', '429 с заглушкой названы отказом');
+// чтение, оборванное пределом: ни длина, ни пропавший </html> ничего не значат
+$full = ['code' => '200', 'len' => 900, 'mark' => true, 'cut' => false];
+$big = ['code' => '200', 'len' => PROBE_BYTES + 100, 'mark' => false, 'cut' => true];
+eq([probeDiffers($big, $full), probeDiffers($full, ['len' => PROBE_BYTES + 100, 'mark' => false, 'cut' => true] + $full), probeDiffers(['mark' => false] + $full, $full)], ['', '', 'заглушка'], 'оборванное чтение');
+// с 404 и перенаправлением не сравнивается
+eq(probeDiffers(['code' => '200', 'len' => 1, 'mark' => false], ['code' => '404', 'len' => 900, 'mark' => false]), '', 'сравнение с 404');
+
+// таблица подписей: что считается поломкой и что о ней говорится
+$table = "$tmp/ua.json";
+$load = function (string $text) use ($table): array { file_put_contents($table, $text); return probeUaLoad($table); };
+$ua = fn(string $v) => json_encode(['GPTBot' => $v]);
+foreach (['лишняя запятая' => '{"GPTBot":"GPTBot/1",}', 'не объект' => '["GPTBot/1"]', 'число' => '{"GPTBot":5}', 'null' => '{"GPTBot":null}', 'пусто' => $ua(''), 'пробел по краю' => $ua(' GPTBot/1'),
+    'кавычка' => $ua('GPTBot/1 "x"'), 'косая черта' => $ua('GPTBot/1 \\x'), 'перевод строки' => $ua("GPTBot/1\nX: y"), 'нулевой байт' => $ua("GPTBot/1\0"), 'DEL' => $ua("GPTBot/1\x7f"),
+    'длинная' => $ua('GPTBot/1 ' . str_repeat('x', 512)), 'без имени' => $ua('Mozilla/5.0'), 'чужое имя' => $ua('Googlebot/2.1'), 'опечатка в ключе' => '{"GPTbot":"GPTbot/1"}'] as $name => $text) {
+    [$got, $error] = $load($text);
+    eq([$got, $error !== null && str_starts_with($error, 'user-agents.json: ')], [[], true], "поломка таблицы: $name");
+    if (str_contains($text, '"GPTBot":') && $name !== 'лишняя запятая') has($error, 'ключ «GPTBot»', "имя ключа: $name");
+}
+has($load('{"GPTbot":"GPTbot/1"}')[1], 'ключ «GPTbot»', 'имя неизвестного ключа');
+eq(array_slice($load("\xEF\xBB\xBF" . '{"_c":"кавычка \" и\nперенос","GPTBot":"GPTBot/2"}'), 0, 2), [['GPTBot' => 'GPTBot/2'], null], 'пояснения не проверяются, BOM не мешает');
+eq([$load('{}')[1], str_contains((string) $load('{}')[2], 'пуст')], [null, true], 'пустая таблица — предупреждение');
+eq(probeUaLoad("$tmp/нет.json")[1] !== null, true, 'нет файла');
+// битая таблица: журналы разбираются, проба называет ключ
+file_put_contents($table, $ua('Mozilla/5.0'));
+putenv("COLLECTOR_PROBE_UA=$table");
+fresh(); stub([]);
+$yesterday = date('d/M/Y', time() - 86400);
+file_put_contents("$tmp/logs/" . H . '.access.log', "203.0.113.5 - - [$yesterday:12:00:00 +0300] \"GET / HTTP/1.1\" 200 100 \"-\" \"Mozilla/5.0 (compatible; GPTBot/1.2)\"\n");
+[$rc, $out] = cli('all');
+$health = json_decode(file_get_contents("$tmp/data/health.json"), true);
+eq([is_file("$tmp/data/" . H . '/logs/' . date('Y-m-d', time() - 86400) . '.json'), $health['logs']['ok'], $health['probe']['ok']], [true, true, false], 'битая таблица остановила разбор журналов');
+has($health['logs']['note'], 'ключ «GPTBot»', 'предупреждение у журналов');
+has($health['probe']['error'], 'ключ «GPTBot»', 'ошибка пробы');
+has(txt(), 'ключ «GPTBot»', 'поломка таблицы не видна в сводке');
+putenv('COLLECTOR_PROBE_UA');
+run('logs'); run();
+eq([json_decode(file_get_contents("$tmp/data/health.json"), true)['logs']['note'], probeHealth()['ok']], ['', true], 'после починки предупреждение осталось');
+unlink("$tmp/data/" . H . '/logs/' . date('Y-m-d', time() - 86400) . '.json');
+
+// настоящий запрос пробы: на свой компьютер по HTTP, без подложенных ответов
+file_put_contents("$tmp/router.php", <<<'ROUTER'
+<?php
+$path = (string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+file_put_contents(__DIR__ . '/seen.log', $_SERVER['REQUEST_URI'] . ' ' . ($_SERVER['HTTP_USER_AGENT'] ?? '') . "\n", FILE_APPEND);
+$mode = trim((string) @file_get_contents(__DIR__ . '/mode'));
+if ($mode === '403') { http_response_code(403); echo 'no'; }
+elseif ($mode === 'cut') { header('Content-Length: 5000'); header('Connection: close'); echo '<html>short'; }
+elseif ($mode === 'big') echo '<html>' . str_repeat('x', 3 * 1024 * 1024) . '</html>';
+elseif ($mode === 'split') {
+    // без буфера вывода: иначе PHP отдал бы всё одним куском и стык не проверялся бы
+    while (ob_get_level()) ob_end_flush();
+    echo '<html>' . str_repeat('x', 500) . '</ht'; flush(); usleep(300000); echo 'ml>';
+}
+elseif ($path === '/robots.txt') echo $mode === 'page' ? '<html>no file</html>' : "# x\nUser-agent: *\nAllow: /\n";
+else echo $mode === 'nomark' ? '<html>open' : '<HTML>page</HTML>';
+ROUTER);
+$sock = stream_socket_server('tcp://127.0.0.1:0'); $port = (int) substr(strrchr(stream_socket_get_name($sock, false), ':'), 1); fclose($sock);
+$server = proc_open([PHP_BINARY, '-S', "127.0.0.1:$port", "$tmp/router.php"], [1 => ['file', "$tmp/server.log", 'w'], 2 => ['file', "$tmp/server.log", 'a']], $pipes);
+register_shutdown_function(function () use ($server): void { if (is_resource($server)) proc_terminate($server); });
+for ($i = 0; $i < 100 && !($up = @fsockopen('127.0.0.1', $port)); $i++) usleep(50000);
+eq((bool) $up, true, 'местный сервер не поднялся');
+fclose($up);
+boot($code);
+putenv('COLLECTOR_PROBE_STUB'); putenv("COLLECTOR_PROBE_BASE=http://127.0.0.1:$port");
+$get = function (string $mode, string $path = '/', string $agent = 'GPTBot') use ($tmp): array { file_put_contents("$tmp/mode", $mode); return probeFetch(H, $path, $agent); };
+$r = $get('ok');
+eq([$r['code'], $r['len'], $r['mark'], $r['page'], $r['cut']], ['200', 17, true, true, false], 'настоящий запрос: главная');
+$r = $get('ok', '/robots.txt', 'ClaudeBot');
+eq([$r['code'], $r['mark'], $r['page']], ['200', true, false], 'настоящий запрос: строка User-agent');
+$r = $get('page', '/robots.txt', PROBE_CONTROL);
+eq([$r['mark'], $r['page']], [false, true], 'настоящий запрос: веб-страница вместо robots.txt');
+eq($get('nomark')['mark'], false, 'настоящий запрос: нет </html>');
+eq($get('split')['mark'], true, 'настоящий запрос: </html> на стыке кусков');
+eq($get('403')['code'], '403', 'настоящий запрос: отказ');
+eq($get('cut')['code'], '000', 'настоящий запрос: обрыв — не 200');
+$r = $get('big');
+eq([$r['code'], $r['cut'], $r['mark']], ['200', true, false], 'настоящий запрос: предел чтения');
+$seen = (string) file_get_contents("$tmp/seen.log");
+has($seen, '/?collector-probe=1 ' . json_decode(file_get_contents("$code/lib/user-agents.json"), true)['GPTBot'] . "\n", 'отправлена не полная строка');
+has($seen, '/robots.txt?collector-probe=1 Mozilla/5.0 (compatible; ClaudeBot/1.0)' . "\n", 'простой вид');
+has($seen, '/robots.txt?collector-probe=1 ' . PROBE_BROWSER . "\n", 'контрольная строка');
+// переменная действует только для 127.0.0.1 по HTTP
+$src = (string) file_get_contents("$code/lib/probe.php");
+has($src, "preg_match('~^http://127\\.0\\.0\\.1:\\d+$~D', \$local)", 'проверочный адрес не ограничен своим компьютером');
+putenv('COLLECTOR_PROBE_BASE'); putenv("COLLECTOR_PROBE_STUB=$tmp/stub.json");
+proc_terminate($server);
+
+// полные строки подписей: пробой посылаются они, в журнале узнаются и они, и простой вид
+foreach (probeAgents() as $sig) {
+    $full = probeUa($sig);
+    eq([agentOf($full)[0] ?? null, isProbeRequest('GET', '/?' . PROBE_MARK, $full), isProbeRequest('GET', '/?' . PROBE_MARK, "Mozilla/5.0 (compatible; $sig/0.1)"), isProbeRequest('GET', '/a/?' . PROBE_MARK, $full)],
+        [$sig, true, true, false], "строки пробы: $sig");
+}
+eq([probeUa('ClaudeBot'), str_contains(probeUa('GPTBot'), '+https://openai.com/gptbot'), probeUaLoad(probeUaFile())[1]], [probeUaPlain('ClaudeBot'), true, null], 'таблица подписей');
+foreach (['GoogleOther', 'meta-externalagent', 'Applebot'] as $other) eq(isProbeRequest('GET', '/?' . PROBE_MARK, "Mozilla/5.0 (compatible; $other/1.0)"), false, "не опрашиваемая подпись: $other");
+eq(isProbeRequest('GET', '/?' . PROBE_MARK, PROBE_BROWSER . ' x'), false, 'чужой браузер');
+
 // строки пробы в журнале не считаются никем; всё, что не совпало точно, считается
 $at = date('d/M/Y', time() - 86400);
 $log = fn(string $target, string $ua, int $st = 200, string $method = 'GET') => "203.0.113.5 - - [$at:12:00:00 +0300] \"$method $target HTTP/1.1\" $st 100 \"-\" \"$ua\"";
@@ -290,11 +499,17 @@ $dayLog = fn() => json_decode(file_get_contents($dayFileLog), true);
 file_put_contents("$tmp/logs/" . H . '.access.log', implode("\n", [
     $log('/?collector-probe=1', $gpt), $log('/robots.txt?collector-probe=1', $gpt), $log('/?collector-probe=1', $gpt, 403), $log('/?collector-probe=1', PROBE_BROWSER, 503),
     $log('/?collector-probe=1&x', $gpt), $log('/?collector-probe=1', $gpt, 200, 'POST'), $log('/.env?collector-probe=1', $gpt, 404),
-    $log('/?collector-probe=1', 'sqlmap/1.7', 503), $log('/?collector-probe=1', 'Mozilla/5.0 (compatible; GPTBot/1.2)'),
+    $log('/?collector-probe=1', 'sqlmap/1.7', 503), $log('/?collector-probe=1', 'Mozilla/5.0 (compatible; meta-externalagent/1.1)'),
 ]) . "\n");
 run('logs');
 $d = $dayLog();
 eq([$d['lines'], $d['status'], $d['security']['probes']], [5, ['2xx' => 3, '4xx' => 1, '5xx' => 1], 1], 'строки пробы или чужие строки');
+// прежние пробы с другой версией в строке визитами не становятся; чужие строки с меткой потолок не тратят
+unlink($dayFileLog);
+file_put_contents("$tmp/logs/" . H . '.access.log', implode("\n", [...array_fill(0, PROBE_LOG_CAP + 5, $log('/?collector-probe=1', 'sqlmap/1.7', 503)),
+    $log('/?collector-probe=1', 'Mozilla/5.0 (compatible; ChatGPT-User/0.9)'), $log('/robots.txt?collector-probe=1', 'Mozilla/5.0 (compatible; ChatGPT-User/2.0)')]) . "\n");
+run('logs');
+eq([$dayLog()['lines'], $dayLog()['rows'], $dayLog()['other']], [PROBE_LOG_CAP + 5, [], []], 'своя проба попала в заходы');
 // поток под видом пробы сверх потолка виден
 unlink($dayFileLog);
 file_put_contents("$tmp/logs/" . H . '.access.log', str_repeat($log('/?collector-probe=1', $gpt, 503) . "\n", PROBE_LOG_CAP + 500));

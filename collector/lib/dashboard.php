@@ -147,9 +147,10 @@ function yandexWords(string $what): string
 
 function dashAiTable(array $sites): string
 {
-    $tot = []; $checked = []; $old = false;
+    $tot = []; $checked = []; $split = []; $old = false;
     foreach ($sites as $s) {
         foreach ($s['logs']['ai'] as $who => $v) foreach ($v as $type => $n) $tot[$who][$type] = ($tot[$who][$type] ?? 0) + $n;
+        foreach (clickSplit($s['logs']['aiSplit'] ?? null) as $who => $v) foreach ($v as $k => $n) $split[$who][$k] = ($split[$who][$k] ?? 0) + $n;
         if (!empty($s['logs']['unverifiedDays'])) $old = true;
         foreach ($s['logs']['verify'] ?? [] as $sig => $v) foreach (AGENTS as [$name, $who]) {
             if ($name !== $sig) continue;
@@ -163,7 +164,12 @@ function dashAiTable(array $sites): string
     $o = '<div class="scroll"><table><tr><th>Нейросеть</th><th class="num">Открывала по просьбе людей</th><th class="num">Люди перешли из ответа</th><th class="num">Обходила для своего поиска</th><th class="num">Собирала для обучения</th>' . ($brief ? '' : '<th>Сверка адресов, все запросы</th>') . '</tr>';
     foreach ($tot as $who => $v) {
         $o .= '<tr><td>' . h($who) . '</td>';
-        foreach (['user', 'click', 'search', 'train'] as $t) $o .= '<td class="num">' . ($v[$t] ?? 0 ?: '<span class="zero">0</span>') . '</td>';
+        foreach (['user', 'click', 'search', 'train'] as $t) {
+            // пометка «только по метке» — в той же ячейке, и только когда такие переходы есть; остаётся и при dashboardBrief
+            $note = $t === 'click' && !empty($split[$who]['tag'])
+                ? ' <span class="note">из них только по метке ' . $split[$who]['tag'] . (!empty($split[$who]['unsplit']) ? ', не разделено ' . $split[$who]['unsplit'] : '') . '</span>' : '';
+            $o .= '<td class="num">' . ($v[$t] ?? 0 ?: '<span class="zero">0</span>') . $note . '</td>';
+        }
         $c = $checked[$who] ?? [];
         $mark = array_filter([!empty($c['ok']) ? "подтверждено {$c['ok']}" : '', !empty($c['none']) ? "по подписи {$c['none']}" : '']);
         // только переходы людей: сверять нечего
