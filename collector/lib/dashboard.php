@@ -7,6 +7,17 @@ require_once __DIR__ . '/dashlock.php';
 
 function h(mixed $s): string { return htmlspecialchars((string) $s, ENT_QUOTES | ENT_SUBSTITUTE); }
 
+// день в истории: только ГГГГ-ММ-ДД и не позже сегодня — чужой ключ не ломает ось графика
+function isDay(mixed $d): bool { return is_string($d) && preg_match('/^\d{4}-\d\d-\d\d$/', $d) && $d <= today(); }
+
+// части страницы, которые не собрались из-за битых данных: страница всё равно выходит, сбой попадает в здоровье
+function dashFail(?string $what = null): array
+{
+    static $fails = [];
+    if ($what !== null) $fails[] = $what;
+    return $fails;
+}
+
 // Ряды для графиков (рисует dashboard.js): посещения по дням и индексация по дням, до 90 дней.
 // Порядок рядов закреплён: цвет идёт за рядом, а не за местом.
 const TRAFFIC_SERIES = ['Люди', 'Поисковики', 'Нейросети: по просьбе людей', 'Нейросети: свой поиск', 'Нейросети: обучение', 'Переходы из нейросетей'];
@@ -16,7 +27,7 @@ function seriesTraffic(array $hosts): array
 {
     $from = daysAgo(90); $out = [];
     foreach ($hosts as $host) foreach (logDays($host) as $d => $j) {
-        if ($d < $from || $d >= today()) continue;   // сегодняшний день ещё не полный
+        if (!isDay($d) || $d < $from || $d >= today()) continue;   // сегодняшний день ещё не полный
         $row = $out[$d] ?? [null, 0, 0, 0, 0, 0];
         if (isset($j['people']) && ($j['v'] ?? 1) >= PEOPLE_VERSION) $row[0] = ($row[0] ?? 0) + $j['visitors'];   // посетители за день, а не открытия страниц: один адрес с сотней открытий не раздувает линию. Прежний счёт завышал, его не показываем
         foreach ($j['rows'] as $r) {
@@ -32,9 +43,9 @@ function seriesTraffic(array $hosts): array
 function seriesIndex(string $host): array
 {
     $dir = Ctx::$data . "/$host"; $from = daysAgo(90); $out = [];
-    foreach (readJson("$dir/google/history.json", []) as $d => $p) if ($d >= $from) $out[$d][0] = $p['indexed'] ?? null;
-    foreach (readJson("$dir/yandex/history.json", []) as $d => $p) if ($d >= $from && isset($p['inSearch'])) $out[$d][1] = $p['inSearch'];
-    foreach (readJson("$dir/bing/history.json", []) as $d => $p) if ($d >= $from) $out[$d][2] = $p['inIndex'] ?? null;
+    foreach (readJson("$dir/google/history.json", []) as $d => $p) if (isDay($d) && $d >= $from) $out[$d][0] = $p['indexed'] ?? null;
+    foreach (readJson("$dir/yandex/history.json", []) as $d => $p) if (isDay($d) && $d >= $from && isset($p['inSearch'])) $out[$d][1] = $p['inSearch'];
+    foreach (readJson("$dir/bing/history.json", []) as $d => $p) if (isDay($d) && $d >= $from) $out[$d][2] = $p['inIndex'] ?? null;
     ksort($out);
     return array_map(fn($r) => [$r[0] ?? null, $r[1] ?? null, $r[2] ?? null], $out);
 }
@@ -63,13 +74,18 @@ function dashDelta(array $hist, string $field): string
 function dashCard(string $host, array $s): string
 {
     $dir = Ctx::$data . "/$host";
+    // числа из summary.json идут в разметку без экранирования — приводим к числам
+    $s['urls'] = (int) ($s['urls'] ?? 0);
+    foreach (['indexed', 'unchecked'] as $k) if (isset($s['google'])) $s['google'][$k] = (int) ($s['google'][$k] ?? 0);
+    foreach (['crawled', 'checked', 'unchecked'] as $k) if (isset($s['bing'][$k])) $s['bing'][$k] = (int) $s['bing'][$k];
+    if (isset($s['bing']['inIndex'])) $s['bing']['inIndex'] = (int) $s['bing']['inIndex'];
     $o = '<article class="site"><h3><a href="https://' . h($host) . '/" target="_blank" rel="noopener">' . h(siteName($host)) . '</a></h3>';
 
     if (isset($s['google'])) {
         $g = $s['google'];
         $note = $g['unchecked'] ? 'ещё не проверено ' . $g['unchecked'] : dashDelta(readJson("$dir/google/history.json", []), 'indexed');
         $o .= dashBar('Google', $g['indexed'], $s['urls'], "{$g['indexed']} из {$s['urls']}", $note);
-    } else $o .= dashBar('Google', null, null, 'нет данных');
+    } else $o .= dashBar('Google', null, null, $s['googleState'] ?? 'нет данных');
 
     $y = $s['yandex'] ?? null;
     if (!$y) $o .= dashBar('Яндекс', null, null, 'нет данных');
@@ -133,7 +149,7 @@ function dashAiTable(array $sites): string
     return $o . '</table></div>';
 }
 
-// что искал сканер — словами, а не адресами (адреса остаются в summary.txt)
+// что искал сканер — словами, а не адресами (дословные адреса — только в файлах дня logs/*.json и в summary.json)
 function probeWords(string $path): string
 {
     $p = rawurldecode($path);
@@ -167,18 +183,32 @@ function dashboardContent(array $sum): string
 {
     // сайты из dashboardHide собираются как прежде, но на странице не показываются: ни карточкой, ни в общих цифрах, ни в изменениях
     $hide = Ctx::$config['dashboardHide'] ?? [];
+    $own = array_filter($sum['sites'], fn($host) => !(feedOn($host) && in_array($host, $hide, true)), ARRAY_FILTER_USE_KEY);
     $sum['sites'] = array_diff_key($sum['sites'], array_flip($hide));
     $sum['changes'] = array_values(array_filter($sum['changes'] ?? [], fn($c) => !in_array($c['site'], $hide, true)));
     $o = '<h1>Индексация сайтов</h1>';
+    // дата сводки: по ней видно, что ночной сбор остановился; «устарело» дописывает dashboard.js по часам читателя
+    $at = strtotime((string) ($sum['generated'] ?? '')) ?: null;
+    $o .= '<p class="note" id="asof"' . ($at ? ' data-at="' . $at . '"' : '') . '>Данные на ' . ($at ? h(date('d.m.Y H:i', $at) . ' ' . (string) (Ctx::$config['timezoneLabel'] ?? 'МСК')) : 'неизвестную дату') . '.</p>';
+    $sumErr = Ctx::$health['summary']['error'] ?? null;
+    if ($sumErr) $o .= '<div class="att high"><p class="tt">Сводка собрана не полностью</p><p>' . h($sumErr) . '</p></div>';
 
     $o .= '<section><h2>Сайты</h2><div class="grid">';
-    foreach ($sum['sites'] as $host => $s) $o .= dashCard($host, $s);
+    foreach ($sum['sites'] as $host => $s) {
+        try { $o .= dashCard($host, $s); }
+        catch (Throwable $e) {
+            dashFail(siteName($host) . ': ' . $e->getMessage());
+            $o .= '<article class="site"><h3>' . h(siteName($host)) . '</h3><p class="note">Данные этого сайта не читаются: ' . h($e->getMessage()) . '.</p></article>';
+        }
+    }
     $o .= '</div></section>';
 
     $o .= '<section><h2>Нейросети за неделю</h2>' . dashAiTable($sum['sites']) . '</section>';
 
-    $o .= '<section><h2>Запросы страниц роботами по дням, все сайты</h2>'
-        . dashChart([['name' => 'Посещения', 'series' => TRAFFIC_SERIES, 'data' => seriesTraffic(array_keys($sum['sites']))]]) . '</section>';
+    $o .= '<section><h2>Запросы страниц роботами по дням, все сайты</h2>';
+    try { $o .= dashChart([['name' => 'Посещения', 'series' => TRAFFIC_SERIES, 'data' => seriesTraffic(array_keys($sum['sites']))]]); }
+    catch (Throwable $e) { dashFail('общий график: ' . $e->getMessage()); $o .= '<p class="note">График не собран: ' . h($e->getMessage()) . '.</p>'; }
+    $o .= '</section>';
 
     $o .= '<section><h2>Что изменилось за последний сбор</h2>';
     if ($sum['changes']) {
@@ -202,7 +232,8 @@ function dashboardContent(array $sum): string
     $o .= '<section><h2>Безопасность за неделю</h2>' . dashSecurity($sum['sites']) . '</section>';
 
     // «Что требует внимания» — внизу, только важное; остальные выводы остаются в summary.txt
-    $att = array_filter($sum['attention'] ?? [], fn($a) => $a['level'] === 'high');
+    // выводы считаются заново без скрытых сайтов с выгрузкой ("feed" — чужой сайт): в summary.json они есть и по ним
+    $att = array_filter(buildAttention($own), fn($a) => $a['level'] === 'high');
     $o .= '<section><h2>Что требует внимания</h2>';
     if (!$att) $o .= '<p>Важных проблем нет.</p>';
     foreach ($att as $it) $o .= '<div class="att high"><p class="tt">' . h($it['title']) . '</p><p>' . h($it['text']) . '</p></div>';
@@ -224,6 +255,7 @@ function buildDashboard(): void
     if (!is_dir(dirname($out))) mkdir(dirname($out), 0755, true);
     // открытый текст на диск не пишется: в файл уходит только зашифрованная страница
     writeFileAtomic($out, lockPage(dashboardContent($sum), $keyFile), 0644);
-    health('dashboard', null);
-    say('дашборд: страница обновлена');
+    $fails = dashFail();
+    health('dashboard', $fails ? 'страница вышла не полностью — ' . implode('; ', $fails) : null);
+    say('дашборд: страница обновлена' . ($fails ? ', не собрано: ' . implode('; ', $fails) : ''));
 }

@@ -28,6 +28,7 @@ function collectYandex(?string $only): void
     } catch (ApiError $e) {
         say('Яндекс: ' . $e->getMessage());
         health('yandex', $e->getMessage());
+        healthFeeds('yandex', $e->getMessage());
         return;
     }
     $byUrl = [];
@@ -39,6 +40,7 @@ function collectYandex(?string $only): void
         if (!$h || empty($h['verified'])) {
             $absent[] = $host;
             writeJson("$dir/latest.json", ['date' => today(), 'status' => $h ? 'не подтверждён' : 'нет в кабинете']);
+            if (feedOn($host)) healthHost('yandex', $host, null);
             continue;
         }
         $hp = "/user/$uid/hosts/" . $h['host_id'];
@@ -101,7 +103,9 @@ function collectYandex(?string $only): void
             // свежий сайт, который Вебмастер ещё не загрузил, — не сбой
             if (isset($v['error']) && !str_contains($v['error'], 'HOST_NOT_LOADED')) $partErrors[] = "$k: {$v['error']}";
         }
-        if ($partErrors) $errors[] = "$host — " . implode(', ', $partErrors);
+        // ошибка скрытого сайта с выгрузкой остаётся за ним и в общее здоровье источника не попадает
+        if ($partErrors && !quietSite($host)) $errors[] = "$host — " . implode(', ', $partErrors);
+        if (feedOn($host)) healthHost('yandex', $host, $partErrors ? implode(', ', $partErrors) : null);
         say("Яндекс $host: в поиске " . ($snapshot['summary']['searchable'] ?? '—') . ', проблем ' . count($problems) . ($partErrors ? '; частей с ошибкой ' . count($partErrors) : ''));
     }
     if ($absent) say('Яндекс: нет в кабинете или не подтверждены: ' . implode(', ', $absent));

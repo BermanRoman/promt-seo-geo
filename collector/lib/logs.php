@@ -130,7 +130,10 @@ function collectLogs(?string $only): void
     $updated = 0; $kept = 0; $noFiles = []; $seen = ['lines' => 0, 'parsed' => 0];
     // имя файла журнала у хостингов разное: шаблон logPattern в sites.json, {host} — имя сайта
     $pattern = (string) (Ctx::$config['logPattern'] ?? '{host}.access.log*');
-    foreach (sites($only) as $host) {
+    // "logs": false — сайт на другом сервере: журналы хостинга с его именем чужие или старые, не читаются
+    $hosts = array_values(array_filter(sites($only), fn($h) => siteOpt($h, 'logs', true)));
+    if (!$hosts) { say('журналы: у этих сайтов разбор выключен'); return; }
+    foreach ($hosts as $host) {
         $files = glob(Ctx::$logs . '/' . str_replace('{host}', $host, $pattern)) ?: [];
         if (!$files) { $noFiles[] = $host; continue; }
         $days = [];
@@ -169,7 +172,7 @@ function collectLogs(?string $only): void
     say("журналы: обновлено дней $updated" . ($kept ? ", сохранено прежних (свежие данные неполнее) $kept" : '') . ($noFiles ? '; нет журналов: ' . implode(', ', $noFiles) : ''));
     // формат журнала сменился — источник не должен молча отдавать пустоту
     $error = null;
-    if ($noFiles && count($noFiles) === count(sites($only))) $error = 'журналов нет ни у одного сайта';
+    if ($noFiles && count($noFiles) === count($hosts)) $error = 'журналов нет ни у одного сайта';
     elseif ($seen['lines'] > 0 && $seen['parsed'] < $seen['lines'] / 2) $error = "формат журнала не распознан: разобрано {$seen['parsed']} строк из {$seen['lines']}";
     health('logs', $error, ['lines' => $seen['lines'], 'parsed' => $seen['parsed']]);
 }

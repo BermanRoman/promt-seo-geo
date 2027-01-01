@@ -14,7 +14,7 @@ var norm=function(s){return s.normalize('NFC').toLowerCase().replace(/ё/g,'е')
 var plain=function(k){return crypto.subtle.decrypt({name:'AES-GCM',iv:u(d.i)},k,u(d.c)).then(function(b){return new TextDecoder().decode(b)})};
 async function key(p){var b=await crypto.subtle.importKey('raw',new TextEncoder().encode(norm(p)),'PBKDF2',false,['deriveKey']);
 return crypto.subtle.deriveKey({name:'PBKDF2',salt:u(d.s),iterations:d.n,hash:'SHA-256'},b,{name:'AES-GCM',length:256},true,['decrypt'])}
-function open(t){var box=document.getElementById('lock');box.insertAdjacentHTML('afterend',t);box.remove();document.getElementById('root').classList.add('open');charts()}
+function open(t){var box=document.getElementById('lock');box.insertAdjacentHTML('afterend',t);box.remove();document.getElementById('root').classList.add('open');var a=document.getElementById('asof'),at=a&&+a.getAttribute('data-at');if(at&&Date.now()/1000-at>36*3600){a.className='att high';a.textContent=a.textContent.replace(/\.$/,'')+' — сбор не обновлялся больше суток.'}charts()}
 if(!(window.crypto&&crypto.subtle)){e.textContent='Откройте страницу по защищённой ссылке https://';btn.disabled=true;return}
 try{var saved=sessionStorage.getItem('dash-key');if(saved){crypto.subtle.importKey('raw',u(saved),'AES-GCM',true,['decrypt']).then(plain).then(open).catch(function(){sessionStorage.removeItem('dash-key')})}}catch(x){}
 f.addEventListener('submit',async function(ev){ev.preventDefault();clearTimeout(back);e.textContent='';btn.disabled=true;inp.disabled=true;eye.disabled=true;var k,t;

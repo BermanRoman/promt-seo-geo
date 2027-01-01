@@ -18,6 +18,7 @@
   "dashboard": "blog.example.ru/dashboard",
   "dashboardHide": [],
   "securityAllow": {},
+  "siteOptions": {},
   "names": {
     "blog.example.ru": "Блог",
     "shop.example.ru": "Магазин"

@@ -56,36 +56,72 @@ function googleBudget(?int $max): array
     return [min($max ?? (int) (Ctx::$config['googleNightly'] ?? 1800), $left), $q];
 }
 
+// Проверки сайта с потолком ("googleNightly" в siteOptions) распределяются по общей очереди: каждая $every-я — его.
+// Блоком впереди остальных они не встают; когда общая очередь кончилась, идут подряд до потолка.
+function googleMix(array $queue, array $own, int $every): array
+{
+    $out = []; $i = $j = 0; $a = count($queue); $b = count($own);
+    while ($i < $a || $j < $b) {
+        $out[] = $j < $b && ($i >= $a || (count($out) + 1) % $every === 0) ? $own[$j++] : $queue[$i++];
+    }
+    return $out;
+}
+
 // Проверка адресов одной общей очередью по всем сайтам: порядок «новые → изменённые → не в индексе → давние»
 // соблюдается по ресурсу в целом, большой сайт не оставляет остальные без проверок.
 function googleInspectAll(array $hosts, string $property, ?int $max): array
 {
     [$budget, $quota] = googleBudget($max);
-    $deadline = microtime(true) + (int) (Ctx::$config['googleMinutes'] ?? 40) * 60;
-    $urls = []; $state = []; $queue = []; $done = []; $errors = [];
+    $urls = []; $state = []; $queue = []; $own = []; $done = []; $errors = [];
     foreach ($hosts as $host) {
         $urls[$host] = siteUrls($host);
         $state[$host] = pruneState(readJson(Ctx::$data . "/$host/google/urls.json", []), $urls[$host]);
         $done[$host] = 0;
         foreach ($urls[$host] as $url => $lastmod) {
             $rank = googleRank($state[$host][pathOf($url)] ?? null, $lastmod);
-            if ($rank !== null) $queue[] = [$rank, $host, $url];
+            if ($rank === null) continue;
+            if (siteOpt($host, 'googleNightly') === null) $queue[] = [$rank, $host, $url];
+            else $own[$host][] = [$rank, $host, $url];
         }
     }
-    usort($queue, fn($a, $b) => strcmp($a[0], $b[0]));
-    $stopped = null; $fails = 0; $n = 0;
+    $byRank = fn($a, $b) => strcmp($a[0], $b[0]);
+    usort($queue, $byRank);
+    $waiting = count($queue);
+    foreach ($own as $host => $items) {
+        usort($items, $byRank);
+        $cap = (int) siteOpt($host, 'googleNightly');
+        $waiting += min(count($items), max(0, $cap - ($quota['hosts'][$host] ?? 0)));
+        // шаг — из обычного числа проверок за ночь: при потолке 40 и 360 проверках сайту достаётся каждая девятая
+        $queue = googleMix($queue, $items, max(2, intdiv((int) (Ctx::$config['googleTypical'] ?? 360), $cap)));
+    }
+    // отсчёт времени — после чтения карт: медленная сетевая карта не укорачивает проверки
+    $deadline = microtime(true) + (int) (Ctx::$config['googleMinutes'] ?? 40) * 60;
+    $stopped = null; $fails = 0; $ownFails = []; $siteErrors = []; $n = 0;
     foreach ($queue as [$rank, $host, $url]) {
         if ($budget <= 0) { $stopped = 'квота на ночь исчерпана'; break; }
         if (microtime(true) > $deadline) { $stopped = 'вышло время'; break; }
+        // свой потолок сайта — на квотные сутки; сайт, отключённый из-за своих сбоев, до конца ночи пропускается
+        $cap = siteOpt($host, 'googleNightly');
+        if ($cap !== null && (isset($siteErrors[$host]) || ($quota['hosts'][$host] ?? 0) >= $cap)) continue;
         try {
             $r = googleCall('POST', 'https://searchconsole.googleapis.com/v1/urlInspection/index:inspect',
                 ['inspectionUrl' => $url, 'siteUrl' => $property, 'languageCode' => 'ru']);
         } catch (ApiError $e) {
-            // квота, отказ в доступе или три сбоя подряд — дальше этой ночью не идём
-            if ($e->getCode() === 429 || $e->getCode() === 403 || ++$fails >= 3) { $stopped = $e->getMessage(); $errors[] = $stopped; break; }
+            // квота общая: дальше этой ночью не идём
+            if ($e->getCode() === 429) { $stopped = $e->getMessage(); $errors[] = $stopped; break; }
+            // сбои сайта с потолком считаются отдельно и отключают только его
+            if ($cap !== null) {
+                $ownFails[$host] = ($ownFails[$host] ?? 0) + 1;
+                if ($e->getCode() === 403 || $ownFails[$host] >= 3) $siteErrors[$host] = $e->getMessage();
+                continue;
+            }
+            // отказ в доступе или три сбоя подряд — дальше этой ночью не идём
+            if ($e->getCode() === 403 || ++$fails >= 3) { $stopped = $e->getMessage(); $errors[] = $stopped; break; }
             continue;
         }
-        $fails = 0; $budget--; $quota['used']++; $done[$host]++; $n++;
+        if ($cap === null) $fails = 0; else $ownFails[$host] = 0;
+        $budget--; $quota['used']++; $done[$host]++; $n++;
+        if ($cap !== null) $quota['hosts'][$host] = ($quota['hosts'][$host] ?? 0) + 1;
         $x = $r['inspectionResult']['indexStatusResult'] ?? [];
         $p = pathOf($url);
         $old = $state[$host][$p] ?? null;
@@ -126,7 +162,7 @@ function googleInspectAll(array $hosts, string $property, ?int $max): array
         $hist[today()] = ['urls' => count($urls[$host]), 'checked' => $checked, 'indexed' => $indexed, 'coverage' => $cov];
         writeJson(Ctx::$data . "/$host/google/history.json", $hist);
     }
-    return [$done, $stopped, $errors, count($queue) - $n];
+    return [$done, $stopped, $errors, max(0, $waiting - $n), $siteErrors];
 }
 
 // строки статистики поиска по одному сайту (страницы этого хоста внутри общего ресурса)
@@ -194,6 +230,9 @@ function googleQueries(string $host, string $property): int
 
 function collectGoogle(?string $only, ?int $max): void
 {
+    // сайты с "googleNightly": 0 не опрашиваются вовсе: ни проверка адресов, ни запросы
+    $hosts = array_values(array_filter(sites($only), fn($h) => !googleOff($h)));
+    if (!$hosts) { say('Google: эти сайты не опрашиваются'); return; }
     $property = Ctx::$config['googleProperty'];
     try {
         $sites = googleCall('GET', 'https://www.googleapis.com/webmasters/v3/sites')['siteEntry'] ?? [];
@@ -202,18 +241,27 @@ function collectGoogle(?string $only, ?int $max): void
     } catch (ApiError $e) {
         say('Google: ' . $e->getMessage());
         health('google', $e->getMessage());
+        healthFeeds('google', $e->getMessage());
         return;
     }
-    $hosts = sites($only);
-    [$done, $stopped, $errors, $left] = googleInspectAll($hosts, $property, $max);
+    [$done, $stopped, $errors, $left, $siteErrors] = googleInspectAll($hosts, $property, $max);
+    // ошибка скрытого сайта с выгрузкой остаётся за ним и в общее здоровье источника не попадает
+    $byHost = [];
+    $fail = function (string $host, string $message) use (&$errors, &$byHost): void {
+        $byHost[$host][] = $message;
+        if (!quietSite($host)) $errors[] = "$host: $message";
+    };
+    foreach ($siteErrors as $host => $message) $fail($host, $message);
+    $cut = null; $read = [];
     foreach ($hosts as $host) {
         try {
             $days = googleQueries($host, $property);
+            $read[$host] = true;
             say("Google $host: проверено адресов {$done[$host]}, обновлено дней статистики $days");
         } catch (ApiError $e) {
             say("Google $host: " . $e->getMessage());
-            $errors[] = "$host: " . $e->getMessage();
-            if ($e->getCode() === 429 || $e->getCode() === 403) break;
+            $fail($host, $e->getMessage());
+            if ($e->getCode() === 429 || ($e->getCode() === 403 && !quietSite($host))) { $cut = $e->getMessage(); break; }
         }
     }
     // запросы со страницами — отдельным кругом: их сбой не оставляет другие сайты без статистики дней
@@ -222,10 +270,17 @@ function collectGoogle(?string $only, ?int $max): void
             say("Google $host: запросов со страницами " . googlePageQueries($host, $property));
         } catch (ApiError $e) {
             say("Google $host, запросы со страницами: " . $e->getMessage());
-            $errors[] = "$host, запросы со страницами: " . $e->getMessage();
-            if ($e->getCode() === 429 || $e->getCode() === 403) break;
+            $fail($host, 'запросы со страницами: ' . $e->getMessage());
+            if ($e->getCode() === 429 || ($e->getCode() === 403 && !quietSite($host))) break;
         }
     }
     if ($stopped) say("Google: проверка адресов остановлена — $stopped; в очереди осталось $left");
+    foreach ($hosts as $host) {
+        if (!feedOn($host)) continue;
+        // до сайта не дошли из-за общей остановки — это тоже не успех
+        $missed = $cut !== null && !isset($read[$host]) ? [$cut] : [];
+        $all = array_merge($byHost[$host] ?? [], $missed);
+        healthHost('google', $host, $all ? implode('; ', $all) : null);
+    }
     health('google', $errors ? implode('; ', $errors) : null, ['permission' => $me['permissionLevel'] ?? '', 'note' => $stopped ? "$stopped; в очереди осталось $left" : null]);
 }

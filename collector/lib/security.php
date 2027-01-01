@@ -11,7 +11,7 @@ const PROBE_HARD = '~/\.(?!well-known(?:/|$))[^/]|/wp-(?:login|admin|includes|co
 // Список не полный: блок ловит типовые цели сканеров, а не любую утечку.
 const PROBE_SOFT = '~\.(?:php\d?(?:[/;%].*)?|phtml|aspx?|jsp|cgi|env|sql|sqlite|bak|old|swp|ini|conf|ya?ml|log|pem|key|zip|rar|7z|tar|tgz|gz)$~i';
 // Особенность REG.RU, включается строкой "loginStub": true в sites.json. Хостинг сам отвечает кодом 200 на всё, что начинается с /admin или /wp-login.php (даже на выдуманный адрес): страничка
-// «обнови с ?attempt=1» против подбора паролей. Это не утечка: с её cookie сервер отдаёт обычные 403 и 404 (проверка 19.12.2026).
+// «обнови с ?attempt=1» против подбора паролей. Это не утечка: с её cookie сервер отдаёт обычные 403 и 404.
 // Размер заглушки = 104 байта + имя сайта + адрес; запас — на параметры.
 const LOGIN_STUB_BASE = 104;
 const LOGIN_STUB_SPARE = 12;
@@ -71,8 +71,15 @@ function median(array $v): float
     return $n % 2 ? (float) $v[$m] : ($v[$m - 1] + $v[$m]) / 2;
 }
 
-// законные адреса сайта из sites.json
-function securityAllow(string $host): array { return (array) (Ctx::$config['securityAllow'][$host] ?? []); }
+// законные адреса сайта из sites.json; встроенно — отдача сводки чужой панели (web/feed.php) на хосте дашборда:
+// её ответ 200 — не открытый служебный файл, а 404 без токена — не попытка взлома
+function securityAllow(string $host): array
+{
+    $allow = (array) (Ctx::$config['securityAllow'][$host] ?? []);
+    [$dash, $dir] = explode('/', (string) (Ctx::$config['dashboard'] ?? ''), 2) + [1 => ''];
+    if ($host === $dash && $dir !== '') $allow[] = "/$dir/feed.php";
+    return $allow;
+}
 
 // Итог сайта за 7 полных дней; открытые служебные адреса — ещё и за сегодня, чтобы не ждать сутки. $all — дни журнала от старых к новым.
 // securityAllow в sites.json — адреса, которые на сайте лежат законно: {"хост": ["/файл.zip"]}.
@@ -122,6 +129,6 @@ function securityAttention(array $sites, callable $add): void
         }
         foreach ($sec['errors'] as $d => $e) $add('high', "$n: ошибки сервера " . humanDate($d) . ' — ' . $e, 'Сайт отвечал кодами 5xx: в это время страницы могли не открываться. Стоит посмотреть письма и панель хостинга.');
         foreach ($sec['spikes'] as $d => $x) $add('high', "$n: резкий скачок запросов " . humanDate($d) . " — {$x['lines']}",
-            "Обычно около {$x['usual']} в день. Это может быть атака, сканер или собственная массовая проверка. Если сайт тормозит — расширенная защита Рег.ру (05-безопасность.md, раздел 1).");
+            "Обычно около {$x['usual']} в день. Это может быть атака, сканер или собственная массовая проверка. Если сайт тормозит — включить защиту от ботов в панели хостинга (knowledge/security.md).");
     }
 }

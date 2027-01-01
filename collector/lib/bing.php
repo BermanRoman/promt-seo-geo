@@ -61,6 +61,7 @@ function collectBing(?string $only, ?int $max): void
     } catch (ApiError | BingStop $e) {
         say('Bing: ' . $e->getMessage());
         health('bing', $e->getMessage());
+        healthFeeds('bing', $e->getMessage());
         return;
     }
     $budget = $max ?? (int) (Ctx::$config['bingNightly'] ?? 150);
@@ -80,6 +81,7 @@ function collectBing(?string $only, ?int $max): void
         if (!$me || empty($me['IsVerified'])) {
             $absent[] = $host;
             writeJson("$dir/latest.json", ['date' => today(), 'status' => $me ? 'не подтверждён' : 'нет в кабинете']);
+            if (feedOn($host)) healthHost('bing', $host, null);
             continue;
         }
         if ($stopped) continue;
@@ -136,6 +138,7 @@ function collectBing(?string $only, ?int $max): void
             }
             ksort($state);
             writeJson($file, $state);
+            if (feedOn($host)) healthHost('bing', $host, null);
             say("Bing $host: проверено адресов $done, в индексе по статистике обхода " . (end($hist)['inIndex'] ?? '—'));
         } catch (BingStop $e) {
             if (isset($file, $state)) writeJson($file, $state);
@@ -144,7 +147,8 @@ function collectBing(?string $only, ?int $max): void
             say("Bing $host: $stopped");
         } catch (ApiError $e) {
             if (isset($file, $state)) writeJson($file, $state);
-            $errors[] = "$host: " . $e->getMessage();
+            if (!quietSite($host)) $errors[] = "$host: " . $e->getMessage();
+            if (feedOn($host)) healthHost('bing', $host, $e->getMessage());
             say("Bing $host: " . $e->getMessage());
         }
         unset($file, $state);

@@ -20,7 +20,9 @@ function siteSummary(string $host): array
     $dir = Ctx::$data . "/$host";
     $s = ['urls' => count(siteUrls($host))];
 
-    $g = readJson("$dir/google/urls.json");
+    // сайт с "googleNightly": 0 — не «нет данных», а не опрашивается
+    if (googleOff($host)) $s['googleState'] = 'не опрашивается';
+    $g = googleOff($host) ? null : readJson("$dir/google/urls.json");
     if ($g !== null) {
         $checked = array_filter($g, fn($x) => !empty($x['checked']));
         $bad = array_filter($checked, fn($x) => $x['verdict'] !== 'PASS');
@@ -70,7 +72,8 @@ function siteSummary(string $host): array
         }
     }
 
-    $win = logWindow($host, 7);
+    $hasLogs = (bool) siteOpt($host, 'logs', true);
+    $win = $hasLogs ? logWindow($host, 7) : [];
     $types = []; $bots = [];
     foreach ($win as $day) {
         foreach ($day['rows'] as $r) {
@@ -80,12 +83,12 @@ function siteSummary(string $host): array
         }
     }
     arsort($bots);
-    $all = logDays($host);
+    $all = $hasLogs ? logDays($host) : [];
     [$ai, $aiPages] = aiWeek($all);
     $s['logs'] = ['history' => count($all), 'lastSeen' => lastSeen($all), 'ai' => $ai, 'aiPages' => $aiPages, 'days' => count($win), 'from' => $win ? array_key_first($win) : null, 'to' => $win ? array_key_last($win) : null,
         'pagesByType' => $types, 'pagesByBot' => array_slice($bots, 0, 15, true)];
 
-    try { $s['security'] = securityWeek($host, $all); }
+    try { $s['security'] = $hasLogs ? securityWeek($host, $all) : null; }
     catch (Throwable $e) { $s['security'] = null; say("безопасность $host: сбой — " . $e->getMessage()); }
     return $s;
 }
@@ -101,12 +104,74 @@ function writeChanges(): array
     return $all;
 }
 
+// Адрес из чужого запроса в сводке, которую читают агенты: только буквы, цифры и знаки пути, не длиннее 60 знаков.
+// Сами адреса попыток взлома в сводку не выводятся вовсе — только что искали (probeWords); дословно они лежат в файлах дня
+function plainPath(string $p): string
+{
+    $p = (string) preg_replace('~[^A-Za-z0-9._/-]+~', '?', $p);
+    return strlen($p) > 60 ? substr($p, 0, 60) . '…' : $p;
+}
+
+// строки блока «Здоровье сборщика» в summary.txt
+function healthLines(): array
+{
+    $out = [];
+    foreach (['logs' => 'журналы', 'google' => 'Google', 'yandex' => 'Яндекс', 'bing' => 'Bing', 'summary' => 'сводка', 'dashboard' => 'дашборд'] as $k => $name) {
+        $h = Ctx::$health[$k] ?? null;
+        if (!$h) { $out[] = "  $name: ещё не собирался"; continue; }
+        $line = "  $name: " . (!empty($h['ok']) ? 'в порядке' : 'ОШИБКА — ' . $h['error']) . ', последний успех ' . (isset($h['lastOk']) ? substr($h['lastOk'], 0, 16) : 'не было');
+        if (!empty($h['absent'])) $line .= '; нет в кабинете: ' . implode(', ', $h['absent']);
+        if (!empty($h['note'])) $line .= '; ' . $h['note'];
+        // сбои скрытых сайтов с выгрузкой в общее состояние не входят — здесь отдельно
+        foreach ($h['hosts'] ?? [] as $host => $x) if (quietSite($host) && empty($x['ok'])) $line .= "; сбой только по $host — {$x['error']}";
+        $out[] = $line;
+    }
+    return $out;
+}
+
+// Дашборд собирается после сводки: без этого его строка в сводке показывала бы прошлую ночь, а сбой был бы виден через сутки
+function refreshSummaryHealth(): void
+{
+    $sum = readJson(Ctx::$data . '/summary.json');
+    if ($sum) { $sum['health'] = Ctx::$health; writeJson(Ctx::$data . '/summary.json', $sum); }
+    $file = Ctx::$data . '/summary.txt';
+    $txt = is_file($file) ? file_get_contents($file) : false;
+    if ($txt === false) return;
+    $head = "Здоровье сборщика:\n";
+    $from = strpos($txt, $head);
+    if ($from === false) { say('сводка: блока «Здоровье сборщика» в summary.txt нет — здоровье не дописано'); return; }
+    $to = strpos($txt, "\n\n", $from);
+    // блок в самом конце файла: его конец — конец файла
+    $tail = $to === false ? "\n" : substr($txt, $to);
+    writeFileAtomic($file, substr($txt, 0, $from) . $head . implode("\n", healthLines()) . $tail);
+}
+
 function buildSummary(): void
 {
-    $changes = writeChanges();
-    $sum = ['generated' => date('c'), 'sites' => [], 'health' => Ctx::$health, 'changes' => $changes,
+    // битый файл одного сайта не роняет сводку остальных: по этому сайту остаются прежние цифры, а сбой назван по имени
+    $bad = [];
+    try { $changes = writeChanges(); }
+    catch (Throwable $e) {
+        $file = Ctx::$data . '/changes/' . today() . '.json';
+        @rename($file, $file . '.bad-' . date('His'));
+        $bad[] = 'изменения за сегодня: ' . $e->getMessage() . ' (файл отложен)';
+        $changes = writeChanges();
+    }
+    $old = [];
+    try { $prev = readJson(Ctx::$data . '/summary.json', []); if (is_array($prev) && is_array($prev['sites'] ?? null)) $old = $prev['sites']; } catch (Throwable) {}
+    $sites = []; $stale = [];
+    foreach (Ctx::$config['sites'] as $host) {
+        try { $sites[$host] = siteSummary($host); }
+        catch (Throwable $e) {
+            $bad[] = "$host: " . $e->getMessage();
+            say("сводка $host: сбой — " . $e->getMessage());
+            if (is_array($old[$host] ?? null)) { $sites[$host] = $old[$host]; $stale[] = $host; }
+        }
+    }
+    health('summary', $bad ? 'не обновлено — ' . implode('; ', $bad) : null);
+    $sum = ['generated' => date('c'), 'sites' => $sites, 'health' => Ctx::$health, 'changes' => $changes,
         'note' => 'Роботы определены по User-Agent. Запрос робота не равен визиту человека, индексации или цитированию. Статистика Google отстаёт на 2–3 дня.'];
-    foreach (Ctx::$config['sites'] as $host) $sum['sites'][$host] = siteSummary($host);
+    if ($stale) $sum['stale'] = $stale;
     $sum['attention'] = buildAttention($sum['sites']);
     writeJson(Ctx::$data . '/summary.json', $sum);
 
@@ -115,13 +180,14 @@ function buildSummary(): void
     $pad = fn(string $v, int $w) => $v . str_repeat(' ', max(0, $w - mb_strlen($v)));
     $t[] = $pad('сайт', 26) . $pad('адресов', 9) . $pad('Google в инд./пров.', 21) . $pad('Яндекс в поиске', 17) . $pad('Bing обойд./пров.', 19) . 'роботы за 7 дн.: поиск / ИИ / переходы';
     foreach ($sum['sites'] as $host => $s) {
-        $g = isset($s['google']) ? "{$s['google']['indexed']}/{$s['google']['checked']}" : 'нет данных';
+        $g = isset($s['google']) ? "{$s['google']['indexed']}/{$s['google']['checked']}" : ($s['googleState'] ?? 'нет данных');
         $y = !isset($s['yandex']) ? 'нет данных' : ($s['yandex']['status'] !== 'подтверждён' ? $s['yandex']['status'] : $n($s['yandex']['searchable']));
         $b = !isset($s['bing']) ? 'нет данных' : ($s['bing']['status'] !== 'подтверждён' ? $s['bing']['status'] : "{$s['bing']['crawled']}/{$s['bing']['checked']}");
         $p = $s['logs']['pagesByType'];
         $ai = ($p['search'] ?? 0) + ($p['user'] ?? 0) + ($p['train'] ?? 0);
-        $t[] = $pad($host, 26) . $pad((string) $s['urls'], 9) . $pad($g, 21) . $pad($y, 17) . $pad($b, 19) . ($p['index'] ?? 0) . ' / ' . $ai . ' / ' . ($p['click'] ?? 0);
+        $t[] = $pad($host, 26) . $pad((string) $s['urls'], 9) . $pad($g, 21) . $pad($y, 17) . $pad($b, 19) . (siteOpt($host, 'logs', true) ? ($p['index'] ?? 0) . ' / ' . $ai . ' / ' . ($p['click'] ?? 0) : 'журналы на другом сервере');
     }
+    foreach ($bad as $b) $t[] = "  ДАННЫЕ НЕ ОБНОВЛЕНЫ — $b";
     $t[] = '';
     $t[] = 'Что требует внимания:';
     foreach ($sum['attention'] as $it) $t[] = '  ' . ['high' => '[важно]', 'mid' => '[посмотреть]', 'good' => '[хорошо]'][$it['level']] . ' ' . $it['title'];
@@ -129,22 +195,16 @@ function buildSummary(): void
     $t[] = 'Безопасность за 7 дней (попытки взлома по журналам, сборщик никого не блокирует):';
     foreach ($sum['sites'] as $host => $s) {
         $c = $s['security'];
+        if (!siteOpt($host, 'logs', true)) { $t[] = "  $host: журналы на другом сервере, здесь не разбираются"; continue; }
         if (!$c || (!$c['days'] && !$c['open'])) { $t[] = "  $host: ещё нет данных"; continue; }
         $t[] = "  $host: попыток {$c['probes']}" . ($c['days'] < 7 ? " (дней с данными: {$c['days']})" : '')
-            . ($c['paths'] ? '; чаще всего ' . implode(', ', array_keys($c['paths'])) : '')
+            . ($c['paths'] ? '; чаще всего искали: ' . implode(', ', array_unique(array_map('probeWords', array_keys($c['paths'])))) : '')
             . ($c['fake'] ? '; вероятно, поддельная подпись: ' . implode(', ', array_map(fn($k, $v) => "$k — $v", array_keys($c['fake']), $c['fake'])) : '')
-            . ($c['open'] ? '; ОТКРЫТО: ' . implode(', ', array_keys($c['open'])) : '');
+            . ($c['open'] ? '; ОТКРЫТО: ' . implode(', ', array_map('plainPath', array_keys($c['open']))) : '');
     }
     $t[] = '';
     $t[] = 'Здоровье сборщика:';
-    foreach (['logs' => 'журналы', 'google' => 'Google', 'yandex' => 'Яндекс', 'bing' => 'Bing', 'dashboard' => 'дашборд'] as $k => $name) {
-        $h = Ctx::$health[$k] ?? null;
-        if (!$h) { $t[] = "  $name: ещё не собирался"; continue; }
-        $line = "  $name: " . (!empty($h['ok']) ? 'в порядке' : 'ОШИБКА — ' . $h['error']) . ', последний успех ' . (isset($h['lastOk']) ? substr($h['lastOk'], 0, 16) : 'не было');
-        if (!empty($h['absent'])) $line .= '; нет в кабинете: ' . implode(', ', $h['absent']);
-        if (!empty($h['note'])) $line .= '; ' . $h['note'];
-        $t[] = $line;
-    }
+    foreach (healthLines() as $line) $t[] = $line;
     $t[] = '';
     $t[] = 'Изменения за сегодня: ' . (count($changes) ?: 'нет');
     foreach (array_slice($changes, 0, 60) as $c) $t[] = "  {$c['source']} {$c['site']}{$c['path']} — {$c['what']}";
@@ -153,4 +213,7 @@ function buildSummary(): void
     $t[] = $sum['note'];
     writeFileAtomic(Ctx::$data . '/summary.txt', implode("\n", $t) . "\n");
     say('сводка: summary.json, summary.txt; изменений ' . count($changes));
+    // сбой выгрузки для панели не портит сводку и дашборд
+    try { buildFeeds($sum); }
+    catch (Throwable $e) { say('выгрузка для панели: сбой — ' . $e->getMessage()); }
 }

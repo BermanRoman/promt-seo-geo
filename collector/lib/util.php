@@ -35,13 +35,37 @@ function boot(string $home): void
     // без подпапки страница дашборда легла бы на место главной страницы сайта
     if ($dash !== '' && (!is_string($dash) || !preg_match('~^[A-Za-z0-9.-]+/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$~', $dash) || str_contains($dash, '..'))) throw new RuntimeException('dashboard в sites.json — в виде сайт/папка, например blog.example.ru/dashboard');
     if (isset(Ctx::$config['logPattern']) && !str_contains((string) Ctx::$config['logPattern'], '{host}')) throw new RuntimeException('в logPattern нет {host}: все сайты читали бы один журнал');
+    // имя сайта идёт в пути файлов (data/<сайт>/, feed/<сайт>.json): только имя хоста строчными, без схемы, слэшей и «..»
+    $sites = Ctx::$config['sites'] ?? null;
+    if (!is_array($sites)) throw new RuntimeException('sites в sites.json — список имён сайтов');
+    foreach ($sites as $s) {
+        if (!is_string($s) || !preg_match('/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/', $s) || str_contains($s, '..')) {
+            throw new RuntimeException('имя сайта в sites.json — как blog.example.ru: строчные латинские буквы, цифры, точка и дефис, без https:// и слэшей');
+        }
+    }
+    $opts = Ctx::$config['siteOptions'] ?? [];
+    if (!is_array($opts)) throw new RuntimeException('siteOptions в sites.json — объект вида {"сайт": {признак: значение}}');
+    foreach ($opts as $s => $o) {
+        if (!is_array($o) || !in_array($s, $sites, true)) throw new RuntimeException('siteOptions в sites.json: запись «' . preg_replace('/[^a-z0-9.-]/', '?', mb_substr((string) $s, 0, 60)) . '» — не объект или такого сайта нет в sites');
+    }
     // папки журналов и сайтов у хостингов разные: logsDir и wwwDir в sites.json — от домашней папки или полным путём
     $dir = fn(string $key, string $default) => ($v = (string) (Ctx::$config[$key] ?? $default)) !== '' && $v[0] === '/' ? $v : "$userHome/$v";
     Ctx::$logs = getenv('COLLECTOR_LOGS') ?: $dir('logsDir', 'logs');
     Ctx::$www = getenv('COLLECTOR_WWW') ?: $dir('wwwDir', 'www');
     Ctx::$started = microtime(true);
     if (!is_dir(Ctx::$data)) mkdir(Ctx::$data, 0700, true);
-    Ctx::$health = readJson(Ctx::$data . '/health.json', []);
+    // битый файл здоровья не должен останавливать весь сбор: откладываем его и начинаем заново
+    $file = Ctx::$data . '/health.json';
+    try {
+        $h = readJson($file, []);
+        if (!is_array($h)) throw new RuntimeException('в health.json не объект');
+        Ctx::$health = $h;
+    } catch (Throwable $e) {
+        $bad = $file . '.bad-' . date('Ymd-His');
+        @rename($file, $bad);
+        Ctx::$health = [];
+        say('health.json не читается — отложен как ' . basename($bad) . ', здоровье начато заново');
+    }
 }
 
 function today(): string { return date('Y-m-d'); }
@@ -72,7 +96,7 @@ function writeFileAtomic(string $file, string $body, int $mode = 0600): void
     $tmp = $file . '.tmp' . getmypid();
     if (file_put_contents($tmp, $body) !== strlen($body)) { @unlink($tmp); throw new RuntimeException('не записывается ' . basename($file) . ' (место на диске?)'); }
     chmod($tmp, $mode);
-    rename($tmp, $file);
+    if (!@rename($tmp, $file)) { @unlink($tmp); throw new RuntimeException('не записывается ' . basename($file) . ' (нет прав или на месте файла папка)'); }
 }
 
 function say(string $line): void
@@ -149,10 +173,23 @@ function http(string $method, string $url, array $headers = [], ?string $body = 
     }
 }
 
+// особые признаки сайта из sites.json → siteOptions
+function siteOpt(string $host, string $key, mixed $default = null): mixed
+{
+    return Ctx::$config['siteOptions'][$host][$key] ?? $default;
+}
+
+// выгрузка для чужой панели включается только значением true: строки "true" и "false", единица и прочее её не включают
+function feedOn(string $host): bool
+{
+    return siteOpt($host, 'feed') === true;
+}
+
 // Адреса сайта из sitemap: [адрес => lastmod или null]. На хостинге — с диска, без HTTP;
-// при локальной проверке (папки сайта нет) — с живого сайта.
+// при локальной проверке (папки сайта нет) — с живого сайта. "sitemap": "remote" — всегда с живого сайта.
 function siteUrls(string $host): array
 {
+    if (siteOpt($host, 'sitemap') === 'remote') return remoteSiteUrls($host);
     $dir = Ctx::$www . "/$host";
     $load = function (string $name) use ($dir, $host): ?string {
         if (is_dir($dir)) return is_file("$dir/$name") ? (string) file_get_contents("$dir/$name") : null;
@@ -169,17 +206,91 @@ function siteUrls(string $host): array
     foreach (array_unique($files) as $f) {
         $xml = $load($f);
         if ($xml === null) continue;
-        if (!preg_match_all('~<url>(.*?)</url>~s', $xml, $m)) continue;
-        foreach ($m[1] as $u) {
-            if (!preg_match('~<loc>\s*([^<\s]+)\s*</loc>~', $u, $l)) continue;
-            $loc = html_entity_decode($l[1], ENT_XML1);
-            if (!str_starts_with($loc, "https://$host/")) continue;
-            $urls[$loc] = preg_match('~<lastmod>\s*([^<\s]+)\s*</lastmod>~', $u, $lm) ? substr($lm[1], 0, 10) : null;
-        }
+        $urls = sitemapEntries($xml, $host) + $urls;
     }
     if (!$urls) $urls["https://$host/"] = null;   // сайта без карты проверяем только главную
     ksort($urls);
     return $urls;
+}
+
+// адреса одной карты; чужие хосты отбрасываются
+function sitemapEntries(string $xml, string $host): array
+{
+    $urls = [];
+    if (!preg_match_all('~<url>(.*?)</url>~s', $xml, $m)) return $urls;
+    foreach ($m[1] as $u) {
+        if (!preg_match('~<loc>\s*([^<\s]+)\s*</loc>~', $u, $l)) continue;
+        $loc = html_entity_decode($l[1], ENT_XML1);
+        if (!str_starts_with($loc, "https://$host/")) continue;
+        $urls[$loc] = preg_match('~<lastmod>\s*([^<\s]+)\s*</lastmod>~', $u, $lm) ? substr($lm[1], 0, 10) : null;
+    }
+    return $urls;
+}
+
+const SITEMAP_SECONDS = 20;
+const SITEMAP_BYTES = 5 * 1024 * 1024;
+const SITEMAP_CHILDREN = 5;
+
+// Ответ чужого сервера: не дольше отведённого и не больше предела, читается потоком и обрывается. Иначе — код 0.
+function httpLimited(string $url, float $seconds, int $limit): array
+{
+    if ($seconds <= 0) return [0, ''];
+    $text = '';
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [CURLOPT_TIMEOUT_MS => max(1, (int) ($seconds * 1000)), CURLOPT_USERAGENT => 'index-collector/1.0',
+        CURLOPT_WRITEFUNCTION => function ($ch, string $part) use (&$text, $limit): int {
+            if (strlen($text) + strlen($part) > $limit) return 0;   // обрыв
+            $text .= $part;
+            return strlen($part);
+        }]);
+    $ok = curl_exec($ch);
+    return $ok === false ? [0, ''] : [(int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE), $text];
+}
+
+// Сайт на другом сервере: карта только по HTTPS с него самого, с индексом карт; папка www на хостинге не читается.
+// Прочитанный целиком список запоминается: пустая, недоступная или неполная карта не сбрасывает счёт адресов.
+// Пока удачного чтения не было, проверяется то, что прочиталось, или одна главная.
+function remoteSiteUrls(string $host): array
+{
+    static $memo = [];
+    if (isset($memo[$host])) return $memo[$host];
+    $urls = []; $complete = true; $fetched = 0;
+    $until = microtime(true) + SITEMAP_SECONDS;   // общий срок на все карты сайта
+    $get = function (string $path) use ($host, $until): ?string {
+        [$code, $text] = httpLimited("https://$host$path", $until - microtime(true), SITEMAP_BYTES);
+        return $code === 200 && preg_match('~<(sitemapindex|urlset)\b~', $text) ? $text : null;
+    };
+    $walk = function (string $xml, int $depth) use (&$walk, &$urls, &$complete, &$fetched, $get, $host): void {
+        if (!str_contains($xml, '<sitemapindex')) { $urls += sitemapEntries($xml, $host); return; }
+        preg_match_all('~<loc>\s*([^<\s]+)\s*</loc>~', $xml, $m);
+        foreach ($m[1] as $loc) {
+            $loc = html_entity_decode($loc, ENT_XML1);
+            if (!str_starts_with($loc, "https://$host/")) continue;
+            $child = $depth < 2 && $fetched++ < SITEMAP_CHILDREN ? $get(substr($loc, strlen("https://$host"))) : null;
+            if ($child === null) $complete = false;
+            else $walk($child, $depth + 1);
+        }
+    };
+    $root = $get('/sitemap-index.xml') ?? $get('/sitemap.xml');
+    if ($root === null) $complete = false;
+    else $walk($root, 0);
+
+    $file = Ctx::$data . "/$host/sitemap.json";
+    if ($complete && $urls) {
+        ksort($urls);
+        writeJson($file, ['read' => today(), 'urls' => $urls]);
+    } else {
+        // битый сохранённый список не роняет сбор и сводку остальных сайтов
+        try { $last = readJson($file, []); }
+        catch (RuntimeException $e) { say("карта $host: сохранённый список не читается"); $last = []; }
+        if (!is_array($last) || !is_array($last['urls'] ?? null)) $last = [];
+        say("карта $host: " . ($root === null ? 'недоступна' : ($complete ? 'пустая' : 'прочиталась не вся'))
+            . (!empty($last['urls']) ? ', взят список от ' . ($last['read'] ?? '?') : ''));
+        if (!empty($last['urls'])) $urls = $last['urls'];
+        if (!$urls) $urls["https://$host/"] = null;
+        ksort($urls);
+    }
+    return $memo[$host] = $urls;
 }
 
 function httpText(string $url): array
@@ -208,9 +319,60 @@ function health(string $source, ?string $error, array $extra = []): void
     $h = Ctx::$health[$source] ?? [];
     $h['at'] = date('c');
     if ($error === null) { $h['ok'] = true; $h['lastOk'] = date('c'); $h['error'] = null; }
-    else { $h['ok'] = false; $h['error'] = mb_substr($error, 0, 300); }
+    else { $h['ok'] = false; $h['error'] = healthText($error); }
     Ctx::$health[$source] = $extra + $h;
-    writeJson(Ctx::$data . '/health.json', Ctx::$health);
+    healthSave($source);
+}
+
+// текст ошибки — одной строкой: блок «Здоровье» в summary.txt заканчивается пустой строкой
+function healthText(string $error): string
+{
+    return mb_substr(trim((string) preg_replace('/\s+/u', ' ', $error)), 0, 300);
+}
+
+// Пишется только свой источник: идущий ночной сбор не затирает запись, которую тем временем сделал ручной запуск
+function healthSave(string $source): void
+{
+    $file = Ctx::$data . '/health.json';
+    $disk = Ctx::$health;
+    try { $d = readJson($file, []); if (is_array($d)) $disk = $d; } catch (Throwable) {}
+    $disk[$source] = Ctx::$health[$source];
+    Ctx::$health = $disk;
+    writeJson($file, $disk);
+}
+
+// Скрытый на дашборде сайт с выгрузкой ("feed") — чужой: его сбои не показываются владельцу как сбой источника
+function quietSite(string $host): bool
+{
+    return feedOn($host) && in_array($host, Ctx::$config['dashboardHide'] ?? [], true);
+}
+
+// "googleNightly": 0 — сайт в Google не опрашивается
+function googleOff(string $host): bool
+{
+    $cap = siteOpt($host, 'googleNightly');
+    return $cap !== null && $cap <= 0;
+}
+
+// Здоровье источника по одному сайту с выгрузкой — health.json → <источник>.hosts.<хост>; общие поля источника не меняются
+function healthHost(string $source, string $host, ?string $error): void
+{
+    $h = Ctx::$health[$source]['hosts'][$host] ?? [];
+    $h['at'] = date('c');
+    $h['ok'] = $error === null;
+    if ($error === null) $h['lastOk'] = date('c');
+    $h['error'] = $error === null ? null : healthText($error);
+    Ctx::$health[$source]['hosts'][$host] = $h;
+    healthSave($source);
+}
+
+// общий сбой источника — сбой и для каждого сайта с выгрузкой, который по нему опрашивается
+function healthFeeds(string $source, string $error): void
+{
+    if (!in_array($source, ['google', 'yandex', 'bing'], true)) return;
+    foreach (Ctx::$config['sites'] as $host) {
+        if (feedOn($host) && !($source === 'google' && googleOff($host))) healthHost($source, $host, $error);
+    }
 }
 
 function sites(?string $only): array

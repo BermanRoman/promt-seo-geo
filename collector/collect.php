@@ -8,7 +8,7 @@ declare(strict_types=1);
 if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
 set_time_limit(0);
 ini_set('memory_limit', '512M');
-foreach (['util', 'security', 'logs', 'google', 'yandex', 'bing', 'insights', 'summary', 'dashboard'] as $m) require __DIR__ . "/lib/$m.php";
+foreach (['util', 'security', 'logs', 'google', 'yandex', 'bing', 'insights', 'summary', 'feed', 'dashboard'] as $m) require __DIR__ . "/lib/$m.php";
 try { boot(__DIR__); } catch (Throwable $e) { fwrite(STDERR, 'сборщик не запущен: ' . $e->getMessage() . "\n"); exit(1); }
 
 $cmd = $argv[1] ?? '';
@@ -43,8 +43,12 @@ foreach ($run as $name) {
         // сбой одного источника не останавливает остальные
         $failed = true;
         say("$name: сбой — " . $e->getMessage());
-        if ($name !== 'summary') health($name, 'сбой: ' . $e->getMessage());
+        health($name, 'сбой: ' . $e->getMessage());
+        if ($name !== 'summary') healthFeeds($name, 'сбой сбора');
     }
 }
+// дашборд идёт после сводки, а сама сводка могла упасть — дописываем итог в блок «Здоровье» того summary.txt, что лежит
+try { refreshSummaryHealth(); }
+catch (Throwable $e) { say('сводка: здоровье не обновлено — ' . $e->getMessage()); }
 say(sprintf('готово за %d с', elapsed()));
 exit($failed ? 1 : 0);

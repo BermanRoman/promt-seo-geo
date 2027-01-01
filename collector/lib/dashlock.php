@@ -6,7 +6,11 @@ declare(strict_types=1);
 
 function lockPage(string $content, array $keyFile): string
 {
-    $key = base64_decode($keyFile['key']);
+    // испорченный ключ не шифруем молча: короткий ключ OpenSSL дополнил бы нулями
+    $key = base64_decode((string) ($keyFile['key'] ?? ''), true);
+    $salt = base64_decode((string) ($keyFile['salt'] ?? ''), true);
+    if ($key === false || strlen($key) !== 32 || $salt === false || strlen($salt) < 16 || (int) ($keyFile['iter'] ?? 0) < 600000)
+        throw new RuntimeException('ключ шифрования повреждён — страница не собрана');
     $iv = random_bytes(12);
     $ct = openssl_encrypt($content, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag);
     if ($ct === false) throw new RuntimeException('шифрование дашборда не удалось');
