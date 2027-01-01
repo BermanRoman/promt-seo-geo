@@ -25,7 +25,7 @@ function plural(int $n, string $one, string $few, string $many): string
 function logDays(string $host): array
 {
     $out = [];
-    foreach (glob(Ctx::$data . "/$host/logs/*.json") ?: [] as $f) { $j = readJson($f); if ($j) $out[$j['date']] = $j; }
+    foreach (glob(Ctx::$data . "/$host/logs/*.json") ?: [] as $f) { try { $j = readJson($f); } catch (Throwable $e) { say("журнал $host: " . $e->getMessage()); continue; } if (is_array($j) && isset($j['date'])) $out[$j['date']] = $j; }
     ksort($out);
     return $out;
 }
@@ -76,7 +76,9 @@ function buildAttention(array $sites): array
         $y = $s['yandex'] ?? null;
         if (!$y || $y['status'] !== 'подтверждён' || $s['urls'] < 2 || ($y['searchable'] ?? null) !== 0) continue;
         $empty[] = $host;
-        $hist = array_filter(array_map(fn($p) => $p['inSearch'] ?? null, readJson(Ctx::$data . "/$host/yandex/history.json", [])));
+        // битая история одного сайта не должна ронять выводы по всем: без неё просто нет строки «раньше было»
+        try { $rows = readJson(Ctx::$data . "/$host/yandex/history.json", []); } catch (Throwable $e) { say("выводы $host: " . $e->getMessage()); $rows = []; }
+        $hist = array_filter(array_map(fn($p) => is_array($p) ? ($p['inSearch'] ?? null) : null, is_array($rows) ? $rows : []));
         if ($hist) $was[] = siteName($host) . ' — ' . max($hist) . ' (' . humanDate(array_search(max($hist), $hist)) . ')';
     }
     if ($empty) {
