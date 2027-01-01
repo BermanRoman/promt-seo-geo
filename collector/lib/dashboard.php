@@ -106,6 +106,10 @@ function dashCard(string $host, array $s): string
             : dashBar('Bing', (int) $b['inIndex'], $s['urls'] ?: null, "{$b['inIndex']} в индексе", $crawl);
     }
 
+    if (isset($s['probe']) && !in_array($s['probe']['state'] ?? 'off', ['off', 'none'], true)) {
+        $o .= '<p class="line">Проба роботов: ' . h(probeText($s['probe'])) . '</p>';
+    }
+
     // под чужой подписью — все роботы сайта, не только нейросети
     $fake = (int) array_sum(array_column($s['logs']['verify'] ?? [], 'fake'));
     if (!empty($s['logs']['verify'])) $o .= '<p class="line">Запросов под чужой подписью робота за неделю: <b>' . $fake . '</b>'

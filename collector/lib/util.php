@@ -39,7 +39,7 @@ function boot(string $home): void
     $sites = Ctx::$config['sites'] ?? null;
     if (!is_array($sites)) throw new RuntimeException('sites в sites.json — список имён сайтов');
     foreach ($sites as $s) {
-        if (!is_string($s) || !preg_match('/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/', $s) || str_contains($s, '..')) {
+        if (!is_string($s) || !preg_match('/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/D', $s) || str_contains($s, '..')) {
             throw new RuntimeException('имя сайта в sites.json — как blog.example.ru: строчные латинские буквы, цифры, точка и дефис, без https:// и слэшей');
         }
     }
@@ -47,6 +47,15 @@ function boot(string $home): void
     if (!is_array($opts)) throw new RuntimeException('siteOptions в sites.json — объект вида {"сайт": {признак: значение}}');
     foreach ($opts as $s => $o) {
         if (!is_array($o) || !in_array($s, $sites, true)) throw new RuntimeException('siteOptions в sites.json: запись «' . preg_replace('/[^a-z0-9.-]/', '?', mb_substr((string) $s, 0, 60)) . '» — не объект или такого сайта нет в sites');
+    }
+    foreach ($opts as $s => $o) {
+        // строка "false" или null не выключили бы пробу, а владелец считал бы её выключенной
+        if (array_key_exists('probe', $o) && !is_bool($o['probe'])) throw new RuntimeException("siteOptions $s: probe — только true или false без кавычек");
+        if (!array_key_exists('probeSkip', $o)) continue;
+        $skip = $o['probeSkip'];
+        if (!is_array($skip) || !array_is_list($skip) || array_filter($skip, fn($x) => !is_string($x) || !in_array($x, array_column(AGENTS, 0), true))) {
+            throw new RuntimeException("siteOptions $s: probeSkip — список подписей роботов из таблицы AGENTS (lib/logs.php), например [\"Bytespider\"]");
+        }
     }
     if (isset(Ctx::$config['extraRanges'])) checkExtraRanges(Ctx::$config['extraRanges']);
     // папки журналов и сайтов у хостингов разные: logsDir и wwwDir в sites.json — от домашней папки или полным путём

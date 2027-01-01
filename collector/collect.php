@@ -1,7 +1,7 @@
 <?php
 // Сборщик индексации: ночной сбор по всем сайтам из sites.json. Только чтение у поисковиков.
-//   php collect.php all                 — журналы, Яндекс, Google, Bing, сводка, дашборд (ночной запуск из cron)
-//   php collect.php logs|yandex|google|bing|summary|dashboard [--site хост] [--max N]
+//   php collect.php all                 — журналы, проба роботов, Яндекс, Google, Bing, сводка, дашборд (ночной запуск из cron)
+//   php collect.php logs|probe|yandex|google|bing|summary|dashboard [--site хост] [--max N]
 // --max ограничивает число проверок адресов за запуск (Google, Bing). Данные — в data/, ключи — в secrets/ (права 600).
 declare(strict_types=1);
 
@@ -21,6 +21,7 @@ $max = $opt('--max') !== null ? (int) $opt('--max') : null;
 
 $steps = [
     'logs' => fn() => collectLogs($site),
+    'probe' => fn() => collectProbe($site),
     'yandex' => fn() => collectYandex($site),
     'google' => fn() => collectGoogle($site, $max),
     'bing' => fn() => collectBing($site, $max),

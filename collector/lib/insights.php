@@ -2,6 +2,7 @@
 // Выводы простыми словами: что требует внимания, что хорошего, когда роботы заходили в последний раз.
 // Эти же выводы попадают в summary.json (attention), чтобы их читали и сессии, и дашборд.
 declare(strict_types=1);
+require_once __DIR__ . '/probe.php';
 
 const MONTHS_RU = ['', 'января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 
@@ -67,12 +68,13 @@ function buildAttention(array $sites): array
     $names = fn(array $hosts) => implode(', ', array_map('siteName', $hosts));
 
     // сбор не работает — об этом первым делом
-    $src = ['logs' => 'журналы хостинга', 'google' => 'Google', 'yandex' => 'Яндекс', 'bing' => 'Bing'];
+    $src = ['logs' => 'журналы хостинга', 'probe' => 'проба роботов нейросетей', 'google' => 'Google', 'yandex' => 'Яндекс', 'bing' => 'Bing'];
     foreach ($src as $k => $name) {
         $h = Ctx::$health[$k] ?? null;
         if ($h && empty($h['ok'])) $add('high', "Не собираются данные: $name", 'Причина: ' . ($h['error'] ?? 'неизвестна') . '. Цифры этого источника на странице могут быть старыми или пустыми.');
     }
 
+    try { probeAttention($sites, $add); } catch (Throwable $e) { say('проба: сбой — ' . $e->getMessage()); }
     try { securityAttention($sites, $add); } catch (Throwable $e) { say('безопасность: сбой — ' . $e->getMessage()); }
 
     // Яндекс: сайт подтверждён, а страниц в поиске нет

@@ -5,6 +5,7 @@
 // Роботы определяются по User-Agent (его можно подделать), а где владелец публикует адреса — сверяются по ним (ranges.php):
 // запрос под чужой подписью (не тот адрес или путь сканера) в заходы робота не идёт. Запрос робота не равен визиту человека, индексации или цитированию.
 declare(strict_types=1);
+require_once __DIR__ . '/probe.php';
 
 // [подпись в User-Agent, сервис, тип]. Порядок важен: точная подпись раньше общей.
 // user — нейросеть читает страницу во время разговора с человеком; search — индекс для ответов с поиском;
@@ -191,8 +192,15 @@ function parseLogFile(string $file, array &$days, array &$seen, array $paths, st
     if (!$fh) throw new RuntimeException('не читается ' . basename($file));
     $re = '/^(\S+) \S+ \S+ \[(\d+)\/(\w+)\/(\d+):(\d\d:\d\d:\d\d)[^\]]*\] "(\S+) (\S+)[^"]*" (\d{3}) (\S+) "([^"]*)" "([^"]*)"/';
     while (($l = gzgets($fh)) !== false) {
+        $match = preg_match($re, $l, $m);
+        // собственная проба сборщика не считается никем — но не больше потолка в день: сверх него это чужой поток под её видом
+        if ($match && isProbeRequest($m[6], $m[7], $m[11])) {
+            $key = "$m[4]-$m[3]-$m[2]";
+            $seen['probe'][$key] = ($seen['probe'][$key] ?? 0) + 1;
+            if ($seen['probe'][$key] <= PROBE_LOG_CAP) continue;
+        }
         $seen['lines']++;
-        if (!preg_match($re, $l, $m) || !isset(MONTHS[$m[3]])) continue;
+        if (!$match || !isset(MONTHS[$m[3]])) continue;
         $seen['parsed']++;
         $d = sprintf('%s-%s-%02d', $m[4], MONTHS[$m[3]], (int) $m[2]);
         $t = $m[5];

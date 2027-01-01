@@ -35,6 +35,18 @@ const REFERRERS = [
 // служебные адреса, которые честному боту нейросети незачем запрашивать
 const SUSPICIOUS_PATH = /^\/(\.env|\.git|wp-|xmlrpc\.php|phpmyadmin|\.aws|\.ssh)/i;
 
+// Ночная проба сборщика (collector/lib/probe.php) ходит на свой же сайт с подписями роботов: это не заходы.
+// Правило то же, что в разборе сборщика: метод, адрес с меткой и подпись совпадают точно. Совпадение списков проверяет тест.
+export const PROBE_NAMES = ['ChatGPT-User', 'OAI-SearchBot', 'GPTBot', 'Perplexity-User', 'PerplexityBot', 'Claude-User', 'Claude-SearchBot', 'ClaudeBot',
+  'MistralAI-User', 'DuckAssistBot', 'Amazonbot', 'Bytespider', 'CCBot', 'Googlebot', 'YandexBot', 'bingbot'];
+export const PROBE_BROWSER = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
+const PROBE_UAS = new Set([PROBE_BROWSER, ...PROBE_NAMES.map((n) => `Mozilla/5.0 (compatible; ${n}/1.0)`)]);
+const PROBE_LINE = /^\S+ \S+ \S+ \[[^\]]*\] "GET (?:\/|\/robots\.txt)\?collector-probe=1(?: [^"]*)?" \d{3} \S+ "[^"]*" "([^"]*)"/;
+export function isProbeLine(line) {
+  const m = PROBE_LINE.exec(line);
+  return m !== null && PROBE_UAS.has(m[1]);
+}
+
 const MONTHS = { Jan: '01', Feb: '02', Mar: '03', Apr: '04', May: '05', Jun: '06', Jul: '07', Aug: '08', Sep: '09', Oct: '10', Nov: '11', Dec: '12' };
 // combined: IP ident user [дата] "METHOD путь HTTP/x" статус размер "referer" "user-agent"
 const LINE = /^\S+ \S+ \S+ \[(\d{1,2})\/(\w{3})\/(\d{4}):[^\]]*\] "(?:[A-Z]+) (\S+)[^"]*" (\d{3}) \S+ "([^"]*)" "([^"]*)"/;
@@ -75,7 +87,7 @@ export function aggregate(lines) {
   };
   for (const line of lines) {
     const r = parseLine(line);
-    if (!r) continue;
+    if (!r || isProbeLine(line)) continue;
     const c = classify(r.ua);
     if (c) { add(r.day, c.cls, c.bot, r.path, AI_CLASSES.has(c.cls) && SUSPICIOUS_PATH.test(r.path)); continue; }
     const chat = chatReferrer(r.referer);

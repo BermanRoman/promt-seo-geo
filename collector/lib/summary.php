@@ -142,6 +142,9 @@ function siteSummary(string $host): array
     $s['logs'] = ['history' => count($all), 'lastSeen' => lastSeen($all), 'ai' => $ai, 'aiPages' => $aiPages, 'days' => count($win), 'from' => $win ? array_key_first($win) : null, 'to' => $win ? array_key_last($win) : null,
         'pagesByType' => $types, 'pagesByBot' => array_slice($bots, 0, 15, true), 'badDays' => $badDays] + verifyWindow($win);
 
+    try { $s['probe'] = probeSite($host); }
+    catch (Throwable $e) { say("проба $host: сбой — " . $e->getMessage()); }
+
     try { $s['security'] = $hasLogs ? securityWeek($host, $all) : null; }
     catch (Throwable $e) { $s['security'] = null; say("безопасность $host: сбой — " . $e->getMessage()); }
     return $s;
@@ -170,7 +173,7 @@ function plainPath(string $p): string
 function healthLines(): array
 {
     $out = [];
-    foreach (['logs' => 'журналы', 'ranges' => 'списки адресов роботов', 'google' => 'Google', 'yandex' => 'Яндекс', 'bing' => 'Bing', 'summary' => 'сводка', 'dashboard' => 'дашборд'] as $k => $name) {
+    foreach (['logs' => 'журналы', 'ranges' => 'списки адресов роботов', 'probe' => 'проба роботов нейросетей', 'google' => 'Google', 'yandex' => 'Яндекс', 'bing' => 'Bing', 'summary' => 'сводка', 'dashboard' => 'дашборд'] as $k => $name) {
         $h = Ctx::$health[$k] ?? null;
         if (!$h) { $out[] = "  $name: ещё не собирался"; continue; }
         $line = "  $name: " . (!empty($h['ok']) ? 'в порядке' : 'ОШИБКА — ' . $h['error']) . ', последний успех ' . (isset($h['lastOk']) ? substr($h['lastOk'], 0, 16) : 'не было');
@@ -249,6 +252,9 @@ function buildSummary(): void
         if (empty($s['logs']['days'])) { $t[] = "  $host: ещё нет данных" . (!empty($s['logs']['badDays']) ? " (негодных файлов дней: {$s['logs']['badDays']})" : ''); continue; }
         array_push($t, ...verifyLines($host, $s['logs']));
     }
+    $t[] = '';
+    $t[] = 'Пускает ли хостинг роботов нейросетей и поисковиков (проба по подписи с самого хостинга):';
+    foreach ($sum['sites'] as $host => $s) if (isset($s['probe'])) $t[] = "  $host: " . probeText($s['probe']);
     $t[] = '';
     $t[] = 'Что требует внимания:';
     foreach ($sum['attention'] as $it) $t[] = '  ' . ['high' => '[важно]', 'mid' => '[посмотреть]', 'good' => '[хорошо]'][$it['level']] . ' ' . $it['title'];
